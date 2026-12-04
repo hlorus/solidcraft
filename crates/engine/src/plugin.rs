@@ -790,6 +790,29 @@ fn update_dialog_with_schema(
     }
 }
 
+/// Runs `entry` of the installed plugin `id`, from the package `approval` names (omitted: the one
+/// installed), with the same grants, limits and transaction as `plugin.run`. Returns the package's
+/// approval and version with the run's result. A plugin feature runs its entry again through this.
+pub(crate) fn run_installed(
+    session: &mut Session,
+    id: &str,
+    entry: &str,
+    params: &serde_json::Value,
+    approval: Option<&str>,
+) -> Result<(String, String, crate::schema::plugin::RunResult)> {
+    if !valid_id(id) {
+        return Err(error("invalid plugin id"));
+    }
+    let folder = import::package_folders(session).remove(id).ok_or_else(|| error(format!("plugin `{id}` is not installed")))?;
+    let package = with_installed(session, &folder, || read_package(&folder))?;
+    if approval.is_some_and(|approval| approval != package.approval) {
+        return Err(error(format!("plugin `{id}` is not the package this feature ran from: review it and run the feature again")));
+    }
+    let (approval, version) = (package.approval.clone(), package.manifest.version.clone());
+    let result = run(session, package, entry, params)?;
+    Ok((approval, version, result))
+}
+
 /// Runs `entry` of `package`. A failure starts with the plugin's name.
 pub fn run(session: &mut Session, package: Package, entry: &str, params: &serde_json::Value) -> Result<crate::schema::plugin::RunResult> {
     run_with_ui_event(session, package, entry, params, None)

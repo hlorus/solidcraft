@@ -1002,6 +1002,8 @@ fn same_geometry_inputs(a: &Document, b: &Document) -> bool {
         body_offsets,
         browser_groups,
         timeline_groups,
+        // what a plugin entry ran with: its folder's features carry the geometry
+        plugin_features: _,
         browser_order,
         named_views,
         home_view,

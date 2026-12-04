@@ -741,3 +741,43 @@ pub struct ScreenRunResult {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_warnings: Vec<String>,
 }
+
+/// `plugin.feature`: run an installed plugin's entry as a plugin feature.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FeatureParams {
+    /// Installed plugin id.
+    pub plugin: String,
+    pub entry: String,
+    /// The entry's input. Strings in it may name design parameters: a change to one of them runs
+    /// the entry again.
+    #[serde(default = "empty_params")]
+    pub params: Value,
+    /// The package hash reviewed (plugin.tools or plugin.inspect); omitted: the installed one.
+    #[serde(default)]
+    pub approval: Option<String>,
+    /// The folder's name; omitted: the plugin's name and the entry.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Make the plugin feature in place of the one in this folder (its input edited).
+    #[serde(default)]
+    pub replace: Option<u64>,
+}
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FeatureResult {
+    /// The timeline folder that is the plugin feature.
+    pub folder: u64,
+    /// What the run made: features, joints and components.
+    pub features: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joints: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<u64>,
+    /// The parameters whose change runs it again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
+    /// The entry's own result.
+    pub result: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_warnings: Vec<String>,
+}

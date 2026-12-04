@@ -1432,6 +1432,44 @@ mod native {
             s.execute("plugin.install", &json!({"path":zip,"replace":true,"approve":approve})).unwrap()["folder"].as_str().unwrap().into()
         }
     }
+    /// A plugin feature (RFC 0002 phase 3, #20885) runs its entry again when a parameter its
+    /// input names changes, in that edit's undo step: its folder then holds the new run's
+    /// features. Other edits leave it alone, undo brings back the old run, and a run that can't
+    /// happen (the plugin gone) keeps the output and says why.
+    #[test]
+    fn a_plugin_feature_runs_again_when_a_parameter_its_input_names_changes() {
+        let fixture = Fixture::new("call $box");
+        let mut s = Session::default();
+        let installed = fixture.install(&mut s, json!({}));
+        s.execute("parameters.add", &json!({"name":"W","expression":"10 mm"})).unwrap();
+        let made = s.execute("plugin.feature", &json!({"plugin":"sample","entry":"make","params":{"width":"W"}})).unwrap();
+        let folder = made["folder"].as_u64().unwrap();
+        let in_folder = |s: &Session| s.doc.timeline_groups.iter().find(|g| g.id == folder).unwrap().features.clone();
+        let first = in_folder(&s);
+        assert_eq!(first.len(), 1, "{made}");
+        assert_eq!(made["inputs"], json!(["W"]));
+        // an edit that changes no parameter it names leaves it alone
+        s.execute("parameters.add", &json!({"name":"H","expression":"5 mm"})).unwrap();
+        assert_eq!(in_folder(&s), first);
+        // W changes: the entry ran again; its new box is in the folder, the old one gone
+        s.execute("parameters.change", &json!({"name":"W","expression":"12 mm"})).unwrap();
+        let second = in_folder(&s);
+        assert_eq!(second.len(), 1);
+        assert_ne!(second, first, "a new run made a new feature");
+        assert_eq!(s.doc.features.len(), 1, "nothing of the old run is left");
+        assert_eq!(s.doc.plugin_feature(folder).unwrap().error, None);
+        // one undo brings back W and the first run
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(in_folder(&s), first);
+        // without the plugin, the output stays and the plugin feature says why
+        std::fs::remove_dir_all(&installed).unwrap();
+        s.execute("parameters.change", &json!({"name":"W","expression":"14 mm"})).unwrap();
+        assert_eq!(in_folder(&s), first, "the last output stays");
+        let error = s.doc.plugin_feature(folder).unwrap().error.clone().unwrap_or_default();
+        assert!(error.contains("not installed"), "{error}");
+        std::fs::remove_dir_all(&fixture.0).unwrap();
+    }
+
     #[test]
     fn limit_messages_preserve_explicit_requests_and_omit_missing_requests() {
         let fixture = Fixture::new("(loop $forever br $forever)");

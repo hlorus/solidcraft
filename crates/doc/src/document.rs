@@ -6397,6 +6397,10 @@ pub struct Document {
     /// order; feature ids remain the source of truth when features are renamed or reordered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub timeline_groups: Vec<TimelineGroup>,
+    /// Timeline folders a plugin entry made, run again when their input changes
+    /// ([`crate::plugin_feature`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_features: Vec<crate::PluginFeature>,
     /// Browser order per component folder (`"<component>/<folder>"` → groups and item keys).
     /// The `components` folder orders a component's sub-components (by placement id); it is not
     /// drawn as a folder.
@@ -6796,6 +6800,7 @@ impl Document {
             param_comments: Default::default(),
             browser_groups: Vec::new(),
             timeline_groups: Vec::new(),
+            plugin_features: Vec::new(),
             browser_order: Default::default(),
             named_views: Vec::new(),
             home_view: None,
