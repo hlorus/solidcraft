@@ -1467,7 +1467,8 @@ mod native {
         assert_eq!(in_folder(&s), first, "the last output stays");
         let error = s.doc.plugin_feature(folder).unwrap().error.clone().unwrap_or_default();
         assert!(error.contains("not installed"), "{error}");
-        std::fs::remove_dir_all(&fixture.0).unwrap();
+        // (part of it went with the plugin above)
+        let _ = std::fs::remove_dir_all(&fixture.0);
     }
 
     #[test]
