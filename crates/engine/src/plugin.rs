@@ -804,7 +804,9 @@ pub(crate) fn run_installed(
         return Err(error("invalid plugin id"));
     }
     let folder = import::package_folders(session).remove(id).ok_or_else(|| error(format!("plugin `{id}` is not installed")))?;
-    let package = with_installed(session, &folder, || read_package(&folder))?;
+    // a folder removed since this session last listed the plugins: say so, not the file error
+    let package = with_installed(session, &folder, || read_package(&folder))
+        .map_err(|e| if Path::new(&folder).is_dir() { e } else { error(format!("plugin `{id}` is not installed")) })?;
     if approval.is_some_and(|approval| approval != package.approval) {
         return Err(error(format!("plugin `{id}` is not the package this feature ran from: review it and run the feature again")));
     }
