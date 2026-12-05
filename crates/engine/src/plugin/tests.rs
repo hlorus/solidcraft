@@ -1491,7 +1491,8 @@ mod native {
         let mut s = Session::default();
         fixture.install(&mut s, json!({}));
         s.execute("parameters.add", &json!({"name":"W","expression":"10 mm"})).unwrap();
-        s.execute("parameters.add", &json!({"name":"Z","expression":"40"})).unwrap();
+        // a count: a parameter without a unit (a plain number is a length otherwise)
+        s.execute("parameters.add", &json!({"name":"Z","expression":"40","unit":""})).unwrap();
         let params = json!({"width":"W / 2","angle":"90 deg","teeth":"Z + 0.2","name":"W"});
         let made = s.execute("plugin.feature", &json!({"plugin":"sample","entry":"make","params":params})).unwrap();
         assert_eq!(made["result"], json!({"width":5.0,"angle":90.0,"teeth":40,"name":"W"}), "{made}");
