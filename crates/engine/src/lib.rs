@@ -4172,7 +4172,7 @@ impl Session {
                 if outermost
                     && spec.undoable
                     && self.replacements == replacements
-                    && spec.id != "plugin.feature"
+                    && !matches!(spec.id, "plugin.feature" | "plugin.run")
                     && !self.doc.plugin_features.is_empty()
                     && !Arc::ptr_eq(&self.doc, &before.doc) =>
             {

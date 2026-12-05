@@ -1491,6 +1491,8 @@ pub(crate) struct EntryDialog {
     /// The dialog's Preview box: the host draws what Run would change while the fields are filled.
     pub(crate) preview: bool,
     pub(crate) form_guard: Option<solidcraft_engine::schema::plugin::FormGuard>,
+    /// The plugin feature (its timeline folder) this form edits: Apply makes it again.
+    pub(crate) feature_folder: Option<u64>,
     pub(crate) changed: bool,
     /// A stale Apply finished revalidation; only then ask the person to Apply again.
     revalidated: bool,
@@ -1861,6 +1863,7 @@ fn open_entry_at(app: &mut SolveApp, p: usize, e: usize, source: Option<String>)
         picks_cleared: false,
         preview: !no_preview,
         form_guard: None,
+        feature_folder: None,
         changed: false,
         revalidated: false,
         picker_fields: Vec::new(),
@@ -1891,6 +1894,17 @@ fn open_entry_at(app: &mut SolveApp, p: usize, e: usize, source: Option<String>)
 
 /// Open an entry's normal form with stored parameters. Shared by ui.start, deferred guest
 /// requests and future panel row actions (#19516); no plugin code runs here.
+/// Open the form of the plugin feature in timeline folder `folder`, filled with the input it ran
+/// with: Apply makes it again with the edited input (RFC 0002 phase 3).
+pub(crate) fn edit_plugin_feature(app: &mut SolveApp, folder: u64) -> Result<(), String> {
+    let feature = app.session.doc.plugin_feature(folder).cloned().ok_or_else(|| "not a plugin feature".to_string())?;
+    open_form(app, &feature.plugin, &feature.entry, &feature.params)?;
+    if let Some(dialog) = app.plugin_menu.dialogs.last_mut() {
+        dialog.feature_folder = Some(folder);
+    }
+    Ok(())
+}
+
 pub(crate) fn open_form(app: &mut SolveApp, plugin_id: &str, entry_name: &str, values: &Value) -> Result<(), String> {
     let guard =
         solidcraft_engine::schema::plugin::FormGuard { document_id: app.session.document_id.clone(), revision: app.session.design_revision() };
@@ -2779,8 +2793,11 @@ pub(crate) fn run_dialog(app: &mut SolveApp, id: u64) -> Result<(), String> {
         });
         return Ok(());
     }
-    let request = json!({"command":"plugin.run","params":{
+    let mut request = json!({"command":"plugin.run","params":{
         "path": dialog.plugin.path, "approval": dialog.plugin.approval, "entry": dialog.entry, "params": params, "form_guard": dialog.form_guard}});
+    if let Some(folder) = dialog.feature_folder {
+        request["params"]["feature_folder"] = json!(folder);
+    }
     queue(app, id, request, Some(consent));
     Ok(())
 }

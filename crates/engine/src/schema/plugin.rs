@@ -50,6 +50,10 @@ pub struct RunParams {
     /// preview sets it on its scratch design; a script sets it to try that path.
     #[serde(default)]
     pub preview: bool,
+    /// For an entry declared `feature`: make the plugin feature in this folder again with these
+    /// params (its form was opened to edit it).
+    #[serde(default)]
+    pub feature_folder: Option<u64>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

@@ -518,6 +518,7 @@ pub(super) fn same_model_source(app: &SolveApp, document: &std::sync::Weak<solid
         body_offsets,
         browser_groups,
         timeline_groups,
+        plugin_features,
         browser_order,
         named_views,
         home_view,

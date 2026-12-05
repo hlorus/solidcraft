@@ -1470,6 +1470,53 @@ mod native {
         std::fs::remove_dir_all(&fixture.0).unwrap();
     }
 
+    /// An entry declared `feature` makes a plugin feature when it runs. Its runs again keep its
+    /// features' ids (what is made on it names its faces by them); it is kept with the design,
+    /// still running again after the design is saved and opened; deleting its folder forgets it.
+    #[test]
+    fn a_plugin_feature_is_saved_keeps_its_ids_and_goes_with_its_folder() {
+        let fixture = Fixture::new("call $box");
+        let mut manifest = manifest();
+        manifest["runtime"]["entries"] =
+            json!([{"name":"make","feature":true,"input_schema":{"type":"object","properties":{"width":{"type":"string"}}}}]);
+        std::fs::write(fixture.0.join("sample/plugin.json"), manifest.to_string()).unwrap();
+        let mut s = Session::default();
+        let installed = fixture.install(&mut s, json!({}));
+        s.execute("parameters.add", &json!({"name":"W","expression":"10 mm"})).unwrap();
+        let approval = s.execute("plugin.inspect", &json!({"path":installed})).unwrap()["approval"].clone();
+        let run = s.execute("plugin.run", &json!({"path":installed,"approval":approval,"entry":"make","params":{"width":"W"}})).unwrap();
+        let folder = run["result"]["folder"].as_u64().unwrap_or_else(|| panic!("a feature entry's run makes a plugin feature: {run}"));
+        let in_folder = |s: &Session| s.doc.timeline_groups.iter().find(|g| g.id == folder).unwrap().features.clone();
+        let first = in_folder(&s);
+        assert_eq!(first.len(), 1);
+        // a run again: new items are made (the counter moves on), the feature keeps its id
+        let counter = s.doc.next_id;
+        s.execute("parameters.change", &json!({"name":"W","expression":"12 mm"})).unwrap();
+        assert!(s.doc.next_id > counter, "the entry ran again");
+        assert_eq!(in_folder(&s), first, "its feature keeps its id");
+        assert_eq!(s.doc.plugin_feature(folder).unwrap().error, None);
+        // saved and opened again, it is the same plugin feature, and still runs again
+        let dir = solidcraft_io::vfs::temp_dir().join(format!("solidcraft-plugin-feature-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("feature.solidcraft");
+        s.execute("file.save_as", &json!({"path":path})).unwrap();
+        let mut t = Session::default();
+        t.plugin_state.plugins_dir = s.plugin_state.plugins_dir.clone();
+        t.execute("doc.open", &json!({"path":path})).unwrap();
+        assert_eq!(t.doc.plugin_feature(folder).unwrap().params, json!({"width":"W"}));
+        let counter = t.doc.next_id;
+        t.execute("parameters.change", &json!({"name":"W","expression":"14 mm"})).unwrap();
+        assert!(t.doc.next_id > counter, "the entry ran again after opening");
+        assert_eq!(in_folder(&t), first);
+        assert_eq!(t.doc.plugin_feature(folder).unwrap().error, None);
+        // deleting its folder deletes what it made and forgets it
+        t.execute("timeline.delete", &json!({"groups":[folder]})).unwrap();
+        assert!(t.doc.features.is_empty());
+        assert!(t.doc.plugin_features.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&fixture.0).unwrap();
+    }
+
     #[test]
     fn limit_messages_preserve_explicit_requests_and_omit_missing_requests() {
         let fixture = Fixture::new("(loop $forever br $forever)");

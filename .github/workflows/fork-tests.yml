@@ -65,17 +65,29 @@ jobs:
           print(f"{len(done)} of {len(tracked)} files")
           PY
       - uses: dtolnay/rust-toolchain@1.99.1
+      # The registry and git checkouts only: the build directory has its own cache below, which
+      # keeps our own crates (this action prunes them from a custom profile's directory).
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: fork-tests-x86_64
-          # keep what compiled even when a later step fails
-          cache-on-failure: true
-          # our own crates too: only those a commit changes compile again
-          cache-workspace-crates: true
-      - name: Design format and plugin feature records
-        run: cargo test --profile ci -p solidcraft-doc --lib -- format plugin_feature
-      - name: Engine plugin tests
+          cache-targets: "false"
+      # target/ whole: with the files' git times above, Cargo compiles only crates a commit changes.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: target
+          key: fork-tests-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: fork-tests-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      # Both test binaries in one build: separate `-p` builds resolve features apart and compile
+      # our crates twice.
+      - name: Build the tests
         run: |
           # memory and disk every two minutes, so a runner that dies shows why
           ( while true; do echo "== $(date -u +%H:%M) $(free -m | awk '/Mem:/ {printf "mem %s/%s MB ", $3, $2} /Swap:/ {printf "swap %s MB ", $3}')disk $(df -h / | awk 'NR==2 {print $4}') free"; sleep 120; done ) &
-          cargo test --profile ci -p solidcraft-engine --lib -- "${{ inputs.filter || 'plugin::' }}"
+          cargo test --profile ci -p solidcraft-doc -p solidcraft-engine --lib --no-run --message-format json > build.json
+          jq -r 'select(.profile.test == true and .executable != null) | "\(.target.name)=\(.executable)"' build.json > tests.txt
+          cat tests.txt
+          du -sh target
+      - name: Design format and plugin feature records
+        run: $(grep '^solidcraft_doc=' tests.txt | cut -d= -f2) format plugin_feature
+      - name: Engine plugin tests
+        run: $(grep '^solidcraft_engine=' tests.txt | cut -d= -f2) "${{ inputs.filter || 'plugin::' }}"

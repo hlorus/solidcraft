@@ -722,7 +722,21 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
         s.pending_joint_bases.remove(&jid);
     }
     if !folders.is_empty() {
+        // A plugin feature's folder takes the components its runs made with it (#20885).
+        let live: std::collections::BTreeSet<u64> = s.doc.components.iter().map(|c| c.id).collect();
+        let made: std::collections::BTreeSet<u64> = s
+            .doc
+            .plugin_features
+            .iter()
+            .filter(|f| folders.contains(&f.folder))
+            .flat_map(|f| f.components.iter().copied())
+            .filter(|c| live.contains(c))
+            .collect();
+        if !made.is_empty() {
+            s.doc_mut().remove_component_trees(&made)?;
+        }
         s.doc_mut().timeline_groups.retain(|group| !folders.contains(&group.id));
+        s.doc_mut().drop_orphan_plugin_features();
         let gone_folders: Vec<u64> = folders.iter().copied().collect();
         s.doc_mut().remove_configuration_folders(&gone_folders);
     }

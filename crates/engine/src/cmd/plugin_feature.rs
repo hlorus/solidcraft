@@ -10,10 +10,11 @@
 //!
 //! Prototype: the rebuild itself never runs plugin code; only edits do.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::mem::Discriminant;
 
 use serde_json::Value;
-use solidcraft_doc::{Document, PluginFeature};
+use solidcraft_doc::{Document, FeatureKind, PluginFeature};
 
 use super::CommandSpec;
 use crate::schema::plugin::{FeatureParams, FeatureResult};
@@ -87,11 +88,17 @@ fn run_at(s: &mut Session, f: &PluginFeature, slot: Option<usize>) -> Result<(St
     Ok((approval, version, run.result, before))
 }
 
-/// Remove what the plugin feature in `folder` made; returns where its features began.
-fn clear(s: &mut Session, folder: u64) -> Result<Option<usize>> {
+/// What a folder's features were: their ids and kinds, in timeline order.
+type Previous = Vec<(u64, Discriminant<FeatureKind>)>;
+
+/// Remove what the plugin feature in `folder` made; returns where its features began and what
+/// they were.
+fn clear(s: &mut Session, folder: u64) -> Result<(Option<usize>, Previous)> {
     let group = s.doc.timeline_groups.iter().find(|g| g.id == folder).cloned().ok_or_else(|| bad("plugin.feature", "no such folder"))?;
     let components: BTreeSet<u64> = s.doc.plugin_feature(folder).map(|f| f.components.iter().copied().collect()).unwrap_or_default();
     let slot = group.features.iter().filter_map(|id| s.doc.features.iter().position(|f| f.id == *id)).min();
+    let previous: Previous =
+        s.doc.features.iter().filter(|f| group.features.contains(&f.id)).map(|f| (f.id, std::mem::discriminant(&f.kind))).collect();
     let anchor = marker_anchor(&s.doc);
     super::joints::delete_joints(s.doc_mut(), &group.joints);
     let live: BTreeSet<u64> = s.doc.components.iter().map(|c| c.id).collect();
@@ -111,7 +118,31 @@ fn clear(s: &mut Session, folder: u64) -> Result<Option<usize>> {
     }
     let anchor = anchor.map(|a| a.filter(|id| s.doc.features.iter().any(|f| f.id == *id)));
     restore_marker(s.doc_mut(), anchor);
-    Ok(slot)
+    Ok((slot, previous))
+}
+
+/// Give a run's features the ids the folder's previous features had, in order, when there are
+/// as many of the same kinds: features made on the plugin feature's output name its faces and
+/// edges by those ids (`F12:side`), and find them again. Returns the features' ids now.
+fn keep_ids(doc: &mut Document, previous: &Previous, features: Vec<u64>) -> Vec<u64> {
+    let kinds: Vec<Discriminant<FeatureKind>> =
+        features.iter().filter_map(|id| doc.features.iter().find(|f| f.id == *id)).map(|f| std::mem::discriminant(&f.kind)).collect();
+    let same = kinds.len() == previous.len() && kinds.iter().zip(previous).all(|(k, (_, old))| k == old);
+    let taken = |id: u64| doc.features.iter().any(|f| f.id == id);
+    if !same || previous.iter().any(|(old, _)| taken(*old)) {
+        return features;
+    }
+    let ids: BTreeMap<u64, u64> = features.iter().copied().zip(previous.iter().map(|(old, _)| *old)).collect();
+    let names = BTreeMap::new();
+    let bodies = BTreeMap::new();
+    for f in doc.features.iter_mut().filter(|f| ids.contains_key(&f.id)) {
+        f.id = ids[&f.id];
+        f.kind.remap_refs(&ids, &names);
+        for n in f.edge_names.iter_mut().chain(f.face_names.iter_mut()) {
+            *n = solidcraft_doc::remap_topology(n, &ids, &bodies);
+        }
+    }
+    features.iter().map(|id| ids[id]).collect()
 }
 
 /// Fill `folder` with what a run made and record it on its plugin feature.
@@ -138,10 +169,11 @@ fn fill(s: &mut Session, folder: u64, f: PluginFeature, made: (Vec<u64>, Vec<u64
 fn remake(s: &mut Session, folder: u64, f: PluginFeature) -> Result<Value> {
     let saved = s.doc.clone();
     let attempt = (|| {
-        let slot = clear(s, folder)?;
+        let (slot, previous) = clear(s, folder)?;
         let (approval, version, result, before) = run_at(s, &f, slot)?;
-        let made = made(&before, &s.doc);
-        fill(s, folder, PluginFeature { approval, version, error: None, ..f.clone() }, made);
+        let (features, joints, components) = made(&before, &s.doc);
+        let features = keep_ids(s.doc_mut(), &previous, features);
+        fill(s, folder, PluginFeature { approval, version, error: None, ..f.clone() }, (features, joints, components));
         Ok(result)
     })();
     if attempt.is_err() {
@@ -181,17 +213,34 @@ pub(crate) fn rerun_changed(s: &mut Session, before: &Document) -> Result<()> {
 fn feature(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "plugin.feature";
     let p: FeatureParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let out = make(s, &p.plugin, &p.entry, &p.params, p.approval, p.name, p.replace)?;
+    serde_json::to_value(out).map_err(|e| bad(cmd, e.to_string()))
+}
+
+/// Run `entry` of the installed `plugin` as a plugin feature (or, with `replace`, make the one in
+/// that folder again with this input): `plugin.feature`, and `plugin.run` of an entry declared
+/// `feature`.
+pub(crate) fn make(
+    s: &mut Session,
+    plugin: &str,
+    entry: &str,
+    params: &Value,
+    approval: Option<String>,
+    name: Option<String>,
+    replace: Option<u64>,
+) -> Result<FeatureResult> {
+    let cmd = "plugin.feature";
     let record = PluginFeature {
         folder: 0,
-        plugin: p.plugin.clone(),
-        entry: p.entry.clone(),
-        params: p.params.clone(),
-        approval: p.approval.clone().unwrap_or_default(),
+        plugin: plugin.to_string(),
+        entry: entry.to_string(),
+        params: params.clone(),
+        approval: approval.unwrap_or_default(),
         version: String::new(),
         components: Vec::new(),
         error: None,
     };
-    let (folder, result) = match p.replace {
+    let (folder, result) = match replace {
         Some(folder) => {
             let old = s.doc.plugin_feature(folder).cloned().ok_or_else(|| bad(cmd, format!("folder {folder} is not a plugin feature")))?;
             let result = remake(s, folder, PluginFeature { folder, components: old.components, ..record })?;
@@ -203,7 +252,7 @@ fn feature(s: &mut Session, p: &Value) -> Result<Value> {
             if made.0.is_empty() {
                 return Err(bad(cmd, "the entry made no features: a plugin feature is the timeline folder holding them"));
             }
-            let name = p.name.clone().unwrap_or_else(|| format!("{} {}", p.plugin, p.entry));
+            let name = name.unwrap_or_else(|| format!("{plugin} {entry}"));
             let folder = super::edit::new_folder(s, &name, made.0.clone(), made.1.clone(), None, cmd)?;
             fill(s, folder, PluginFeature { folder, approval, version, ..record }, made);
             (folder, result)
@@ -212,7 +261,7 @@ fn feature(s: &mut Session, p: &Value) -> Result<Value> {
     let f = s.doc.plugin_feature(folder).cloned().ok_or_else(|| bad(cmd, "the plugin feature was not kept"))?;
     let group = s.doc.timeline_groups.iter().find(|g| g.id == folder).cloned().unwrap_or_default();
     let params: BTreeSet<String> = s.doc.param_values().0.into_keys().collect();
-    let out = FeatureResult {
+    Ok(FeatureResult {
         folder,
         features: group.features,
         joints: group.joints,
@@ -220,6 +269,5 @@ fn feature(s: &mut Session, p: &Value) -> Result<Value> {
         inputs: f.inputs().into_iter().filter(|n| params.contains(n)).collect(),
         result,
         param_warnings: vec![],
-    };
-    serde_json::to_value(out).map_err(|e| bad(cmd, e.to_string()))
+    })
 }

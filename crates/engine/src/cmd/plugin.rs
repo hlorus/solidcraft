@@ -306,6 +306,24 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             .map_err(|e| bad("plugin.run", e.to_string()));
         }
     }
+    // An entry declared a plugin feature keeps what it makes in a folder that runs it again
+    // (RFC 0002 phase 3); its dialog's preview runs it as any entry.
+    let feature = package.manifest.runtime.as_ref().and_then(|rt| rt.entries.iter().find(|e| e.name == p.entry)).is_some_and(|e| e.feature);
+    if feature && !p.preview && !s.plugin_state.preview {
+        let made = super::plugin_feature::make(s, &package.manifest.id, &p.entry, &p.params, Some(p.approval.clone()), None, p.feature_folder)?;
+        let result = serde_json::to_value(made).map_err(|e| bad("plugin.run", e.to_string()))?;
+        return serde_json::to_value(RunResult {
+            result,
+            forms: vec![],
+            form_validation: None,
+            sketch_exits: vec![],
+            view: None,
+            param_warnings: vec![],
+            messages: vec![],
+            usage: None,
+        })
+        .map_err(|e| bad("plugin.run", e.to_string()));
+    }
     let manifest = p.named.then(|| package.manifest.clone());
     // The run's scratch session is a copy of this one: it carries the flag into the run.
     let was_preview = s.plugin_state.preview;
