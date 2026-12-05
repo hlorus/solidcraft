@@ -795,7 +795,7 @@ pub struct Entry {
     /// Whether this entry appears in the Model tab's default Plugins group. None follows slot placement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_group: Option<bool>,
-    /// A plugin feature (RFC 0002 phase 3): what a run makes is kept in a timeline folder that
+    /// A feature (RFC 0002 phase 3): what a run makes is kept in a timeline folder that
     /// runs the entry again when a design parameter its input names changes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub feature: bool,

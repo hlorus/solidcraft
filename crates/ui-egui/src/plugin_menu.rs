@@ -1897,7 +1897,7 @@ fn open_entry_at(app: &mut SolveApp, p: usize, e: usize, source: Option<String>)
 /// Open the form of the plugin feature in timeline folder `folder`, filled with the input it ran
 /// with: Apply makes it again with the edited input (RFC 0002 phase 3).
 pub(crate) fn edit_plugin_feature(app: &mut SolveApp, folder: u64) -> Result<(), String> {
-    let feature = app.session.doc.plugin_feature(folder).cloned().ok_or_else(|| "not a plugin feature".to_string())?;
+    let feature = app.session.doc.plugin_feature(folder).cloned().ok_or_else(|| "not a feature a plugin made".to_string())?;
     open_form(app, &feature.plugin, &feature.entry, &feature.params)?;
     if let Some(dialog) = app.plugin_menu.dialogs.last_mut() {
         dialog.feature_folder = Some(folder);

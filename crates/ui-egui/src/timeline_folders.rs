@@ -305,7 +305,7 @@ fn folder_menu(app: &mut SolveApp, response: &egui::Response, folder: &Folder, v
     items.extend(crate::timeline::edit_holes_item(app, folder.id));
     // A plugin feature: its form again, filled in (RFC 0002 phase 3).
     if let Some(feature) = app.session.doc.plugin_feature(folder.id) {
-        let mut edit = Item::action("edit_plugin_feature", "Edit Plugin Feature", "edit");
+        let mut edit = Item::action("edit_plugin_feature", "Edit Feature", "edit");
         edit.tip = Some(match &feature.error {
             Some(error) => format!("{}: {} — the last run again failed: {error}", feature.plugin, feature.entry),
             None => format!("{}: {}", feature.plugin, feature.entry),

@@ -50,7 +50,7 @@ pub struct RunParams {
     /// preview sets it on its scratch design; a script sets it to try that path.
     #[serde(default)]
     pub preview: bool,
-    /// For an entry declared `feature`: make the plugin feature in this folder again with these
+    /// For an entry declared `feature`: make the feature in this folder again with these
     /// params (its form was opened to edit it).
     #[serde(default)]
     pub feature_folder: Option<u64>,
@@ -746,7 +746,7 @@ pub struct ScreenRunResult {
     pub param_warnings: Vec<String>,
 }
 
-/// `plugin.feature`: run an installed plugin's entry as a plugin feature.
+/// `plugin.feature`: run an installed plugin's entry as a feature that runs again when its input changes.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FeatureParams {
@@ -763,13 +763,13 @@ pub struct FeatureParams {
     /// The folder's name; omitted: the plugin's name and the entry.
     #[serde(default)]
     pub name: Option<String>,
-    /// Make the plugin feature in place of the one in this folder (its input edited).
+    /// Make the feature in this folder again, with this input (its input edited).
     #[serde(default)]
     pub replace: Option<u64>,
 }
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct FeatureResult {
-    /// The timeline folder that is the plugin feature.
+    /// The timeline folder that is the feature.
     pub folder: u64,
     /// What the run made: features, joints and components.
     pub features: Vec<u64>,

@@ -25,14 +25,14 @@ use crate::{
     schema::{TypedContract, output_schema_for},
 };
 
-pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("plugin.feature", "Plugin Feature", checked!("plugin.feature", feature))
+pub static COMMANDS: &[CommandSpec] = &[CommandSpec::new("plugin.feature", "Feature", checked!("plugin.feature", feature))
     .icon("play")
     .contract(&TypedContract::<FeatureParams>::new())
     .output(output_schema_for::<FeatureResult>)
     .params(
         "plugin: installed plugin id, entry, params?: the entry's input (strings in it may name design parameters), approval?: \
-         the reviewed package hash (default: the installed one), name?: the folder's name, replace?: folder id of a plugin \
-         feature to make again with this input → {folder, features, joints?, components?, inputs?, result}: runs the entry as \
+         the reviewed package hash (default: the installed one), name?: the folder's name, replace?: folder id of a feature \
+         a plugin made, to make again with this input → {folder, features, joints?, components?, inputs?, result}: runs the entry as \
          plugin.run does and keeps what it made in a timeline folder that runs the entry again whenever a parameter its input \
          names changes, in that edit's undo step",
     )];
@@ -242,7 +242,7 @@ pub(crate) fn make(
     };
     let (folder, result) = match replace {
         Some(folder) => {
-            let old = s.doc.plugin_feature(folder).cloned().ok_or_else(|| bad(cmd, format!("folder {folder} is not a plugin feature")))?;
+            let old = s.doc.plugin_feature(folder).cloned().ok_or_else(|| bad(cmd, format!("folder {folder} is not a feature a plugin made")))?;
             let result = remake(s, folder, PluginFeature { folder, components: old.components, ..record })?;
             (folder, result)
         }
@@ -250,7 +250,7 @@ pub(crate) fn make(
             let (approval, version, result, before) = run_at(s, &record, None)?;
             let made = made(&before, &s.doc);
             if made.0.is_empty() {
-                return Err(bad(cmd, "the entry made no features: a plugin feature is the timeline folder holding them"));
+                return Err(bad(cmd, "the entry made no features: the feature is the timeline folder holding them"));
             }
             let name = name.unwrap_or_else(|| format!("{plugin} {entry}"));
             let folder = super::edit::new_folder(s, &name, made.0.clone(), made.1.clone(), None, cmd)?;
@@ -258,7 +258,7 @@ pub(crate) fn make(
             (folder, result)
         }
     };
-    let f = s.doc.plugin_feature(folder).cloned().ok_or_else(|| bad(cmd, "the plugin feature was not kept"))?;
+    let f = s.doc.plugin_feature(folder).cloned().ok_or_else(|| bad(cmd, "the feature was not kept"))?;
     let group = s.doc.timeline_groups.iter().find(|g| g.id == folder).cloned().unwrap_or_default();
     let params: BTreeSet<String> = s.doc.param_values().0.into_keys().collect();
     Ok(FeatureResult {
