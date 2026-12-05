@@ -22,6 +22,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # The free runner has 16 GB: fewer compilers at once, so linking the engine's test binary fits.
+  CARGO_BUILD_JOBS: 3
 
 jobs:
   test:
@@ -33,6 +35,11 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
+      - name: Add swap
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 8G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          free -h
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -40,7 +47,9 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: fork-tests-x86_64
+          # keep what compiled even when a later step fails
+          cache-on-failure: true
       - name: Design format and plugin feature records
-        run: cargo test -p solidcraft-doc --lib -- format plugin_feature
+        run: cargo test --profile ci -p solidcraft-doc --lib -- format plugin_feature
       - name: Engine plugin tests
-        run: cargo test -p solidcraft-engine --lib -- "${{ inputs.filter || 'plugin::' }}"
+        run: cargo test --profile ci -p solidcraft-engine --lib -- "${{ inputs.filter || 'plugin::' }}"
