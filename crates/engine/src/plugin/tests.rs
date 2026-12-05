@@ -1477,6 +1477,33 @@ mod native {
         std::fs::remove_dir_all(&fixture.0).unwrap();
     }
 
+    /// A feature keeps its input as given; where the entry's schema asks for a number, the entry
+    /// gets the expression's value (a length in mm, an angle in degrees, an integer rounded), and
+    /// the feature is named by the entry's title.
+    #[test]
+    fn a_feature_a_plugin_made_gets_the_values_of_the_expressions_its_input_keeps() {
+        // Make a box, then return the JSON argument the entry received.
+        let fixture = Fixture::new("call $box i32.const 4 local.get 2 i32.store i32.const 8 local.get 3 i32.store");
+        let mut manifest = manifest();
+        manifest["runtime"]["entries"] = json!([{"name":"make","input_schema":{"type":"object","title":"Gear","properties":{
+            "width":{"type":"number","unit":"mm"},"angle":{"type":"number","unit":"deg"},"teeth":{"type":"integer"},"name":{"type":"string"}}}}]);
+        std::fs::write(fixture.0.join("sample/plugin.json"), manifest.to_string()).unwrap();
+        let mut s = Session::default();
+        fixture.install(&mut s, json!({}));
+        s.execute("parameters.add", &json!({"name":"W","expression":"10 mm"})).unwrap();
+        s.execute("parameters.add", &json!({"name":"Z","expression":"40"})).unwrap();
+        let params = json!({"width":"W / 2","angle":"90 deg","teeth":"Z + 0.2","name":"W"});
+        let made = s.execute("plugin.feature", &json!({"plugin":"sample","entry":"make","params":params})).unwrap();
+        assert_eq!(made["result"], json!({"width":5.0,"angle":90.0,"teeth":40,"name":"W"}), "{made}");
+        let id = made["feature"].as_u64().unwrap();
+        assert_eq!(s.doc.feature(id).unwrap().name, "Gear");
+        assert_eq!(s.doc.plugin_run(id).unwrap().params, params, "the feature keeps the expressions");
+        assert_eq!(made["inputs"], json!(["W", "Z"]));
+        let error = s.execute("plugin.feature", &json!({"plugin":"sample","entry":"make","params":{"teeth":"Q"}})).unwrap_err().to_string();
+        assert!(error.contains("`teeth`") && error.contains("Q"), "{error}");
+        std::fs::remove_dir_all(&fixture.0).unwrap();
+    }
+
     /// An entry declared `feature` makes a feature of the timeline when it runs. It is kept with
     /// the design, still running again after the design is saved and opened; suppressing it
     /// suppresses what it made; deleting it deletes what it made.

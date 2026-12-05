@@ -77,7 +77,7 @@ fn restore_marker(doc: &mut Document, anchor: Option<Option<u64>>) {
 }
 
 /// Run the entry with the marker at `slot` (`None`: where it is); then the marker goes back.
-fn run_at(s: &mut Session, run: &PluginRun, slot: Option<usize>) -> Result<(String, String, Value, Items)> {
+fn run_at(s: &mut Session, run: &PluginRun, slot: Option<usize>) -> Result<(plugin::InstalledRun, Items)> {
     let anchor = marker_anchor(&s.doc);
     let before = items(&s.doc);
     if let Some(slot) = slot {
@@ -86,8 +86,7 @@ fn run_at(s: &mut Session, run: &PluginRun, slot: Option<usize>) -> Result<(Stri
     let approval = Some(run.approval.as_str()).filter(|a| !a.is_empty());
     let result = plugin::run_installed(s, &run.plugin, &run.entry, &run.params, approval);
     restore_marker(s.doc_mut(), anchor);
-    let (approval, version, result) = result?;
-    Ok((approval, version, result.result, before))
+    Ok((result?, before))
 }
 
 /// What a feature's last run made: its features' ids and kinds, in timeline order.
@@ -146,14 +145,14 @@ fn remake(s: &mut Session, id: u64, run: PluginRun) -> Result<Value> {
     let saved = s.doc.clone();
     let attempt = (|| {
         let (slot, previous) = clear(s, id)?;
-        let (approval, version, result, before) = run_at(s, &run, Some(slot))?;
+        let (ran, before) = run_at(s, &run, Some(slot))?;
         let (features, joints, components) = made(&before, &s.doc);
         let features = keep_ids(s.doc_mut(), &previous, features);
         if let Some(r) = s.doc_mut().plugin_run_mut(id) {
-            *r = PluginRun { approval, version, features, joints, components, error: None, ..run };
+            *r = PluginRun { approval: ran.approval, version: ran.version, features, joints, components, error: None, ..run };
         }
         follow_suppression(s);
-        Ok(result)
+        Ok(ran.result.result)
     })();
     if attempt.is_err() {
         s.doc = saved;
@@ -232,13 +231,15 @@ pub(crate) fn make(
             (id, result)
         }
         None => {
-            let (approval, version, result, before) = run_at(s, &run, None)?;
+            let (ran, before) = run_at(s, &run, None)?;
             let (features, joints, components) = made(&before, &s.doc);
             let Some(first) = features.first().and_then(|f| s.doc.feature_index(*f)) else {
                 return Err(bad(cmd, "the entry made no features"));
             };
+            let (approval, version, result) = (ran.approval, ran.version, ran.result.result);
             let kind = FeatureKind::Plugin { run: PluginRun { approval, version, features, joints, components, ..run } };
-            let name = name.unwrap_or_else(|| entry.to_string());
+            // the entry's title ("Gear"), as its command is called
+            let name = name.unwrap_or(ran.title);
             let id = match s.doc_mut().add_feature(kind.clone(), Some(&name)) {
                 Ok(id) => id,
                 // a name another feature has: the next free default name
