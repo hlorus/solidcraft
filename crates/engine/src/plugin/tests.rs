@@ -1519,7 +1519,7 @@ mod native {
         s.execute("parameters.add", &json!({"name":"W","expression":"10 mm"})).unwrap();
         let approval = s.execute("plugin.inspect", &json!({"path":installed})).unwrap()["approval"].clone();
         let run = s.execute("plugin.run", &json!({"path":installed,"approval":approval,"entry":"make","params":{"width":"W"}})).unwrap();
-        let id = run["result"]["feature"].as_u64().unwrap_or_else(|| panic!("a feature entry's run makes a feature: {run}"));
+        let id = run["feature"]["feature"].as_u64().unwrap_or_else(|| panic!("a feature entry's run makes a feature: {run}"));
         let output = |s: &Session| s.doc.plugin_run(id).unwrap().features.clone();
         let first = output(&s);
         assert_eq!(first.len(), 1);

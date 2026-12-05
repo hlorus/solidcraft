@@ -240,9 +240,10 @@ pub(crate) fn make(
             let kind = FeatureKind::Plugin { run: PluginRun { approval, version, features, joints, components, ..run } };
             // the entry's title ("Gear"), as its command is called
             let name = name.unwrap_or(ran.title);
-            let id = match s.doc_mut().add_feature(kind.clone(), Some(&name)) {
+            // a name another feature has: "Gear 2", "Gear 3"...
+            let free = (1..).map(|k| if k == 1 { name.clone() } else { format!("{name} {k}") }).find(|n| s.doc.find_feature(n).is_none());
+            let id = match s.doc_mut().add_feature(kind.clone(), free.as_deref()) {
                 Ok(id) => id,
-                // a name another feature has: the next free default name
                 Err(_) => s.doc_mut().add_feature(kind, None)?,
             };
             // the row goes before what its run made

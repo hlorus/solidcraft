@@ -947,6 +947,7 @@ pub fn run_workspace_hook(
                     param_warnings: vec![],
                     messages: vec![],
                     usage: None,
+                    feature: None,
                 },
                 PanelUpdates { plugin, approval, ..Default::default() },
             ));
@@ -1116,6 +1117,7 @@ fn run_package(
             param_warnings: vec![],
             messages: host.messages,
             usage: host.usage,
+            feature: None,
         })
     }
     #[cfg(not(all(feature = "plugins", any(target_arch = "x86_64", target_arch = "aarch64"))))]
