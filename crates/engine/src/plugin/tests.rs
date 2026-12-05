@@ -1432,49 +1432,56 @@ mod native {
             s.execute("plugin.install", &json!({"path":zip,"replace":true,"approve":approve})).unwrap()["folder"].as_str().unwrap().into()
         }
     }
-    /// A plugin feature (RFC 0002 phase 3, #20885) runs its entry again when a parameter its
-    /// input names changes, in that edit's undo step: its folder then holds the new run's
-    /// features. Other edits leave it alone, undo brings back the old run, and a run that can't
-    /// happen (the plugin gone) keeps the output and says why.
+    /// A feature a plugin made (RFC 0002 phase 3, #20885) is one row of the timeline, before what
+    /// its run made, and runs its entry again when a parameter its input names changes, in that
+    /// edit's undo step: its new output takes the old one's place and ids. Other edits leave it
+    /// alone, undo brings back the old run, and a run that can't happen (the plugin gone) keeps
+    /// the output and says why.
     #[test]
-    fn a_plugin_feature_runs_again_when_a_parameter_its_input_names_changes() {
+    fn a_feature_a_plugin_made_runs_again_when_a_parameter_its_input_names_changes() {
         let fixture = Fixture::new("call $box");
         let mut s = Session::default();
         let installed = fixture.install(&mut s, json!({}));
         s.execute("parameters.add", &json!({"name":"W","expression":"10 mm"})).unwrap();
-        let made = s.execute("plugin.feature", &json!({"plugin":"sample","entry":"make","params":{"width":"W"}})).unwrap();
-        let folder = made["folder"].as_u64().unwrap();
-        let in_folder = |s: &Session| s.doc.timeline_groups.iter().find(|g| g.id == folder).unwrap().features.clone();
-        let first = in_folder(&s);
+        let made = s.execute("plugin.feature", &json!({"plugin":"sample","entry":"make","params":{"width":"W"},"name":"Gear"})).unwrap();
+        let id = made["feature"].as_u64().unwrap();
+        let output = |s: &Session| s.doc.plugin_run(id).unwrap().features.clone();
+        let first = output(&s);
         assert_eq!(first.len(), 1, "{made}");
         assert_eq!(made["inputs"], json!(["W"]));
+        let row = s.doc.feature(id).unwrap();
+        assert_eq!(row.name, "Gear");
+        assert!(s.doc.feature_index(id) < s.doc.feature_index(first[0]), "the row comes before what its run made");
         // an edit that changes no parameter it names leaves it alone
+        let counter = s.doc.next_id;
         s.execute("parameters.add", &json!({"name":"H","expression":"5 mm"})).unwrap();
-        assert_eq!(in_folder(&s), first);
-        // W changes: the entry ran again; its new box is in the folder, the old one gone
+        assert_eq!(output(&s), first);
+        assert_eq!(s.doc.next_id, counter, "nothing ran");
+        // W changes: the entry ran again, its new box in the old one's place, with its id
         s.execute("parameters.change", &json!({"name":"W","expression":"12 mm"})).unwrap();
-        let second = in_folder(&s);
-        assert_eq!(second.len(), 1);
-        assert_ne!(second, first, "a new run made a new feature");
-        assert_eq!(s.doc.features.len(), 1, "nothing of the old run is left");
-        assert_eq!(s.doc.plugin_feature(folder).unwrap().error, None);
+        assert!(s.doc.next_id > counter, "the entry ran again");
+        assert_eq!(output(&s), first, "the new box has the old one's id");
+        assert_eq!(s.doc.features.len(), 2, "the row and one box: nothing of the old run is left");
+        assert_eq!(s.doc.plugin_run(id).unwrap().error, None);
         // one undo brings back W and the first run
         s.execute("edit.undo", &json!({})).unwrap();
-        assert_eq!(in_folder(&s), first);
-        // without the plugin, the output stays and the plugin feature says why
+        assert_eq!(output(&s), first);
+        assert_eq!(s.doc.next_id, counter);
+        // without the plugin, the output stays and the feature says why
         std::fs::remove_dir_all(&installed).unwrap();
         s.execute("parameters.change", &json!({"name":"W","expression":"14 mm"})).unwrap();
-        assert_eq!(in_folder(&s), first, "the last output stays");
-        let error = s.doc.plugin_feature(folder).unwrap().error.clone().unwrap_or_default();
+        assert_eq!(output(&s), first, "the last output stays");
+        assert_eq!(s.doc.features.len(), 2);
+        let error = s.doc.plugin_run(id).unwrap().error.clone().unwrap_or_default();
         assert!(error.contains("not installed"), "{error}");
         std::fs::remove_dir_all(&fixture.0).unwrap();
     }
 
-    /// An entry declared `feature` makes a plugin feature when it runs. Its runs again keep its
-    /// features' ids (what is made on it names its faces by them); it is kept with the design,
-    /// still running again after the design is saved and opened; deleting its folder forgets it.
+    /// An entry declared `feature` makes a feature of the timeline when it runs. It is kept with
+    /// the design, still running again after the design is saved and opened; suppressing it
+    /// suppresses what it made; deleting it deletes what it made.
     #[test]
-    fn a_plugin_feature_is_saved_keeps_its_ids_and_goes_with_its_folder() {
+    fn a_feature_a_plugin_made_is_saved_suppressed_and_deleted_whole() {
         let fixture = Fixture::new("call $box");
         let mut manifest = manifest();
         manifest["runtime"]["entries"] =
@@ -1485,17 +1492,11 @@ mod native {
         s.execute("parameters.add", &json!({"name":"W","expression":"10 mm"})).unwrap();
         let approval = s.execute("plugin.inspect", &json!({"path":installed})).unwrap()["approval"].clone();
         let run = s.execute("plugin.run", &json!({"path":installed,"approval":approval,"entry":"make","params":{"width":"W"}})).unwrap();
-        let folder = run["result"]["folder"].as_u64().unwrap_or_else(|| panic!("a feature entry's run makes a plugin feature: {run}"));
-        let in_folder = |s: &Session| s.doc.timeline_groups.iter().find(|g| g.id == folder).unwrap().features.clone();
-        let first = in_folder(&s);
+        let id = run["result"]["feature"].as_u64().unwrap_or_else(|| panic!("a feature entry's run makes a feature: {run}"));
+        let output = |s: &Session| s.doc.plugin_run(id).unwrap().features.clone();
+        let first = output(&s);
         assert_eq!(first.len(), 1);
-        // a run again: new items are made (the counter moves on), the feature keeps its id
-        let counter = s.doc.next_id;
-        s.execute("parameters.change", &json!({"name":"W","expression":"12 mm"})).unwrap();
-        assert!(s.doc.next_id > counter, "the entry ran again");
-        assert_eq!(in_folder(&s), first, "its feature keeps its id");
-        assert_eq!(s.doc.plugin_feature(folder).unwrap().error, None);
-        // saved and opened again, it is the same plugin feature, and still runs again
+        // saved and opened again, it is the same feature, and still runs again
         let dir = solidcraft_io::vfs::temp_dir().join(format!("solidcraft-plugin-feature-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("feature.solidcraft");
@@ -1503,16 +1504,20 @@ mod native {
         let mut t = Session::default();
         t.plugin_state.plugins_dir = s.plugin_state.plugins_dir.clone();
         t.execute("doc.open", &json!({"path":path})).unwrap();
-        assert_eq!(t.doc.plugin_feature(folder).unwrap().params, json!({"width":"W"}));
+        assert_eq!(t.doc.plugin_run(id).unwrap().params, json!({"width":"W"}));
         let counter = t.doc.next_id;
         t.execute("parameters.change", &json!({"name":"W","expression":"14 mm"})).unwrap();
         assert!(t.doc.next_id > counter, "the entry ran again after opening");
-        assert_eq!(in_folder(&t), first);
-        assert_eq!(t.doc.plugin_feature(folder).unwrap().error, None);
-        // deleting its folder deletes what it made and forgets it
-        t.execute("timeline.delete", &json!({"groups":[folder]})).unwrap();
-        assert!(t.doc.features.is_empty());
-        assert!(t.doc.plugin_features.is_empty());
+        assert_eq!(output(&t), first);
+        assert_eq!(t.doc.plugin_run(id).unwrap().error, None);
+        // suppressing it suppresses what it made, and back
+        t.execute("timeline.suppress", &json!({"feature":id,"suppressed":true})).unwrap();
+        assert!(t.doc.feature(first[0]).unwrap().suppressed, "its box is suppressed with it");
+        t.execute("timeline.suppress", &json!({"feature":id,"suppressed":false})).unwrap();
+        assert!(!t.doc.feature(first[0]).unwrap().suppressed);
+        // deleting it deletes what it made
+        t.execute("timeline.delete", &json!({"feature":id})).unwrap();
+        assert!(t.doc.features.is_empty(), "{:?}", t.doc.features.iter().map(|f| &f.name).collect::<Vec<_>>());
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&fixture.0).unwrap();
     }

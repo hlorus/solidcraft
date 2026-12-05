@@ -4173,7 +4173,7 @@ impl Session {
                     && spec.undoable
                     && self.replacements == replacements
                     && !matches!(spec.id, "plugin.feature" | "plugin.run")
-                    && !self.doc.plugin_features.is_empty()
+                    && self.doc.plugin_features().next().is_some()
                     && !Arc::ptr_eq(&self.doc, &before.doc) =>
             {
                 cmd::plugin_feature::rerun_changed(self, &before.doc).map(|()| value)
@@ -5999,7 +5999,6 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         body_offsets,
         browser_groups,
         timeline_groups,
-        plugin_features,
         browser_order,
         named_views,
         home_view,
@@ -6053,7 +6052,6 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         && *body_offsets == b.body_offsets
         && *browser_groups == b.browser_groups
         && *timeline_groups == b.timeline_groups
-        && *plugin_features == b.plugin_features
         && *browser_order == b.browser_order
         && *named_views == b.named_views
         && *home_view == b.home_view

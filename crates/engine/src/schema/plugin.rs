@@ -50,10 +50,10 @@ pub struct RunParams {
     /// preview sets it on its scratch design; a script sets it to try that path.
     #[serde(default)]
     pub preview: bool,
-    /// For an entry declared `feature`: make the feature in this folder again with these
-    /// params (its form was opened to edit it).
+    /// For an entry declared `feature`: make the feature with this id again with these params
+    /// (its form was opened to edit it).
     #[serde(default)]
-    pub feature_folder: Option<u64>,
+    pub feature: Option<u64>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -760,17 +760,17 @@ pub struct FeatureParams {
     /// The package hash reviewed (plugin.tools or plugin.inspect); omitted: the installed one.
     #[serde(default)]
     pub approval: Option<String>,
-    /// The folder's name; omitted: the plugin's name and the entry.
+    /// The feature's name; omitted: the entry's.
     #[serde(default)]
     pub name: Option<String>,
-    /// Make the feature in this folder again, with this input (its input edited).
+    /// Make the feature a plugin made with this id again, with this input (its input edited).
     #[serde(default)]
     pub replace: Option<u64>,
 }
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct FeatureResult {
-    /// The timeline folder that is the feature.
-    pub folder: u64,
+    /// The feature: the timeline row of the entry's run.
+    pub feature: u64,
     /// What the run made: features, joints and components.
     pub features: Vec<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

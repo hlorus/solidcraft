@@ -303,15 +303,6 @@ fn folder_menu(app: &mut SolveApp, response: &egui::Response, folder: &Folder, v
         Item::action("rename", "Rename", "rename"),
     ];
     items.extend(crate::timeline::edit_holes_item(app, folder.id));
-    // A plugin feature: its form again, filled in (RFC 0002 phase 3).
-    if let Some(feature) = app.session.doc.plugin_feature(folder.id) {
-        let mut edit = Item::action("edit_plugin_feature", "Edit Feature", "edit");
-        edit.tip = Some(match &feature.error {
-            Some(error) => format!("{}: {} — the last run again failed: {error}", feature.plugin, feature.entry),
-            None => format!("{}: {}", feature.plugin, feature.entry),
-        });
-        items.push(edit);
-    }
     let mut ungroup = Item::action("ungroup", "Ungroup", "feature_group");
     ungroup.tip = Some("Keep its features and folders in the history".into());
     items.extend([
@@ -323,11 +314,6 @@ fn folder_menu(app: &mut SolveApp, response: &egui::Response, folder: &Folder, v
     if let Some(picked) = crate::ui_kit::Menu::context_items(response, &items) {
         match picked.id.as_str() {
             "fold" => set_open(app, folder.id, !folder.open),
-            "edit_plugin_feature" => {
-                if let Err(error) = crate::plugin_menu::edit_plugin_feature(app, folder.id) {
-                    app.set_status(error, true);
-                }
-            }
             "rename" => crate::context_menu::start_rename(app, crate::context_menu::RenameWhat::TimelineGroup(folder.id), at),
             "ungroup" => {
                 app.tree.picked_timeline_groups.retain(|g| *g != folder.id);

@@ -3879,6 +3879,13 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         joints: Vec<CapturedJoint>,
     },
+    /// A feature a plugin's entry made (RFC 0002 phase 3; [`crate::plugin_feature`]). It builds
+    /// nothing itself: what its run made follows it in the timeline as ordinary features, which
+    /// build with or without the plugin, and the engine runs the entry again when a parameter its
+    /// input names changes.
+    Plugin {
+        run: crate::PluginRun,
+    },
 }
 
 fn zero_translate() -> [Expr; 3] {
@@ -5281,6 +5288,7 @@ impl FeatureKind {
             FeatureKind::MeshReduce { .. } => "MeshReduceFeature",
             FeatureKind::Repair { .. } => "RepairFeature",
             FeatureKind::CapturePosition { .. } => "CapturePositionFeature",
+            FeatureKind::Plugin { .. } => "PluginFeature",
         }
     }
 
@@ -5389,6 +5397,7 @@ impl FeatureKind {
             FeatureKind::MeshImport { .. } => "mesh_import",
             FeatureKind::Repair { .. } => "repair",
             FeatureKind::CapturePosition { .. } => "capture_position",
+            FeatureKind::Plugin { .. } => "plugin",
         }
     }
 
@@ -5496,6 +5505,7 @@ impl FeatureKind {
             "MeshReduceFeature" => "mesh_reduce",
             "RepairFeature" => "repair",
             "CapturePositionFeature" => "capture_position",
+            "PluginFeature" => "plugin",
             _ => return None,
         })
     }
@@ -5618,6 +5628,7 @@ impl FeatureKind {
             FeatureKind::MeshReduce { .. } => DefaultFeatureKind::ReduceMesh,
             FeatureKind::Repair { .. } => DefaultFeatureKind::Repair,
             FeatureKind::CapturePosition { .. } => DefaultFeatureKind::CapturePosition,
+            FeatureKind::Plugin { .. } => DefaultFeatureKind::Plugin,
         }
     }
 }
@@ -5769,6 +5780,7 @@ define_default_feature_kinds!(
     ReduceMesh => ("ReduceMesh", "feature_name.ReduceMesh", Some("cmd.mesh_reduce")),
     Repair => ("Repair", "feature_name.Repair", Some("ui.feature_kind.repair")),
     CapturePosition => ("CapturePosition", "feature_name.CapturePosition", Some("cmd.component_capture_position")),
+    Plugin => ("Feature", "feature_name.Feature", None),
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -6397,10 +6409,6 @@ pub struct Document {
     /// order; feature ids remain the source of truth when features are renamed or reordered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub timeline_groups: Vec<TimelineGroup>,
-    /// Timeline folders a plugin entry made, run again when their input changes
-    /// ([`crate::plugin_feature`]).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub plugin_features: Vec<crate::PluginFeature>,
     /// Browser order per component folder (`"<component>/<folder>"` → groups and item keys).
     /// The `components` folder orders a component's sub-components (by placement id); it is not
     /// drawn as a folder.
@@ -6800,7 +6808,6 @@ impl Document {
             param_comments: Default::default(),
             browser_groups: Vec::new(),
             timeline_groups: Vec::new(),
-            plugin_features: Vec::new(),
             browser_order: Default::default(),
             named_views: Vec::new(),
             home_view: None,
