@@ -1,7 +1,9 @@
 # Fork build: the Linux AppImage of this branch on GitHub's free runners
 # (upstream's own builds run on Blacksmith runners, only in tangency-labs).
 # Runs on every push to the `dev` branch and from Actions > Fork build >
-# Run workflow. Same toolchain and packaging script as upstream's test builds
+# Run workflow, for the branch it runs on or for the branch, tag or commit
+# given as `ref` (`gh workflow run fork-build.yml -f ref=<ref>`), which need
+# not contain this workflow. Same toolchain and packaging script as upstream's test builds
 # (.github/workflows/test-build.yml); the version reads
 # `<Cargo.toml version>-test+fork.<shortsha>`, a development build the in-app
 # updater never replaces.
@@ -9,6 +11,11 @@ name: Fork build
 
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to build (default the branch the run is on)
+        required: false
+        default: ""
   push:
     branches: [dev]
 
@@ -16,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: fork-build-${{ github.ref }}
+  group: fork-build-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -36,6 +43,7 @@ jobs:
           df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
       - name: Install packaging tools
         run: |
@@ -46,14 +54,17 @@ jobs:
         with:
           key: fork-linux-x86_64
       - name: Version
+        id: version
         run: |
+          sha="$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           base="$(awk '/^\[/ { p = ($0 == "[workspace.package]"); next } p && $1 == "version" { gsub(/[" ]/, "", $3); print $3; exit }' Cargo.toml)"
-          echo "SOLIDCRAFT_VERSION=${base%%-*}-test+fork.${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
+          echo "SOLIDCRAFT_VERSION=${base%%-*}-test+fork.${sha:0:7}" >> "$GITHUB_ENV"
       - name: Build and package (AppImage)
         run: packaging/linux/package.sh --formats appimage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: solidcraft-fork-${{ github.sha }}-linux-appimage
+          name: solidcraft-fork-${{ steps.version.outputs.sha }}-linux-appimage
           path: dist/release/*.AppImage
           retention-days: 14
           compression-level: 0
