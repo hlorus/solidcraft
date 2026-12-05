@@ -35,21 +35,51 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
-      - name: Add swap
+      # The runner's second disk (/mnt) holds the build and the swap: the engine's test build
+      # does not fit beside the system on the first one.
+      - name: Build directory and swap on the second disk
         run: |
           sudo swapoff -a || true
-          sudo fallocate -l 8G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 && sudo swapon /swapfile2
-          free -h
+          sudo fallocate -l 8G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
+          sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target
+          echo "CARGO_TARGET_DIR=/mnt/target" >> "$GITHUB_ENV"
+          free -h; df -h / /mnt
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # the history, to give each file its last commit's time (below)
+          fetch-depth: 0
+          filter: blob:none
+      # Unchanged files keep their time, so Cargo doesn't rebuild our own crates from the cache.
+      - name: File times from git
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          tracked = set(subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout.decode().split("\0"))
+          log = subprocess.run(["git", "log", "--format=%x01%ct", "--name-only", "--no-renames"], capture_output=True, check=True).stdout.decode()
+          done = set()
+          for block in log.split("\x01")[1:]:
+              lines = block.splitlines()
+              t = int(lines[0])
+              for f in lines[1:]:
+                  if f and f not in done and f in tracked:
+                      done.add(f)
+                      os.utime(f, (t, t))
+          print(f"{len(done)} of {len(tracked)} files")
+          PY
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: fork-tests-x86_64
           # keep what compiled even when a later step fails
           cache-on-failure: true
+          # our own crates too: only those a commit changes compile again
+          cache-workspace-crates: true
+          workspaces: ". -> /mnt/target"
       - name: Design format and plugin feature records
         run: cargo test --profile ci -p solidcraft-doc --lib -- format plugin_feature
       - name: Engine plugin tests
-        run: cargo test --profile ci -p solidcraft-engine --lib -- "${{ inputs.filter || 'plugin::' }}"
+        run: |
+          # memory and disk every two minutes, so a runner that dies shows why
+          ( while true; do echo "== $(date -u +%H:%M) $(free -m | awk '/Mem:/ {printf "mem %s/%s MB ", $3, $2} /Swap:/ {printf "swap %s MB ", $3}')/ $(df -h / | awk 'NR==2 {print $4}') free, /mnt $(df -h /mnt | awk 'NR==2 {print $4}') free"; sleep 120; done ) &
+          cargo test --profile ci -p solidcraft-engine --lib -- "${{ inputs.filter || 'plugin::' }}"
