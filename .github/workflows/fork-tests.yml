@@ -24,6 +24,9 @@ env:
   CARGO_INCREMENTAL: 0
   # The free runner has 16 GB: fewer compilers at once, so linking the engine's test binary fits.
   CARGO_BUILD_JOBS: 3
+  # No line tables: linking the design model's and the engine's test binaries together needs far
+  # less memory without them (a runner that runs out of memory dies without a log).
+  CARGO_PROFILE_CI_DEBUG: "false"
 
 jobs:
   test:
@@ -35,11 +38,11 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
-      # Linking the engine's test binary peaks at about 15 GB of memory and 3 GB of swap.
+      # Linking the engine's test binary alone peaked at about 15 GB of memory and 3 GB of swap.
       - name: Swap
         run: |
           sudo swapoff -a || true
-          sudo fallocate -l 8G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
+          sudo fallocate -l 16G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
           free -h; df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
