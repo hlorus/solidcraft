@@ -30,7 +30,7 @@ env:
 
 jobs:
   test:
-    name: Engine plugin and design-format tests
+    name: Engine plugin, design-format and plugin menu tests
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -86,7 +86,7 @@ jobs:
         run: |
           # memory and disk every two minutes, so a runner that dies shows why
           ( while true; do echo "== $(date -u +%H:%M) $(free -m | awk '/Mem:/ {printf "mem %s/%s MB ", $3, $2} /Swap:/ {printf "swap %s MB ", $3}')disk $(df -h / | awk 'NR==2 {print $4}') free"; sleep 120; done ) &
-          cargo test --profile ci -p solidcraft-doc -p solidcraft-engine --lib --no-run --message-format json > build.json
+          cargo test --profile ci -p solidcraft-doc -p solidcraft-engine -p solidcraft-ui-egui --lib --no-run --message-format json > build.json
           jq -r 'select(.profile.test == true and .executable != null) | "\(.target.name)=\(.executable)"' build.json > tests.txt
           cat tests.txt
           du -sh target
@@ -94,3 +94,5 @@ jobs:
         run: $(grep '^solidcraft_doc=' tests.txt | cut -d= -f2) format plugin_feature
       - name: Engine plugin tests
         run: $(grep '^solidcraft_engine=' tests.txt | cut -d= -f2) "${{ inputs.filter || 'plugin::' }}"
+      - name: Plugin menu and ribbon tests
+        run: $(grep '^solidcraft_ui_egui=' tests.txt | cut -d= -f2) plugin_menu
