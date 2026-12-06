@@ -60,7 +60,7 @@ fn an_interface_placed_against_a_plate_drills_its_imprints_and_keeps_a_row_befor
     assert_eq!(at(r.features[0]), at(id) + 1, "the holes follow the row");
     assert_eq!(s.doc.feature(id).unwrap().name, "Wheel Pivot");
     let names: Vec<&str> = r.features.iter().map(|f| s.doc.feature(*f).unwrap().name.as_str()).collect();
-    assert_eq!(names, ["Pivot Pivot hole", "Pivot Sink"]);
+    assert_eq!(names, ["Pivot Sink", "Pivot Pivot hole"], "blind ones first");
     assert!(s.doc.made_by_rows().count() == 2);
     // A keep-out or an imprint nobody named a body for cuts nothing; a body that isn't there is refused.
     let err = s.execute("interface.place", &json!({"part": "Wheel", "interface": "Pivot", "targets": ["Nothing"]})).unwrap_err();
@@ -78,8 +78,8 @@ fn the_holes_follow_the_part_when_it_moves_and_keep_their_ids() {
     let after = row(&s);
     assert_eq!(after.features, before.features, "the same holes, made again");
     assert_eq!(after.error, None);
-    assert_eq!(after.made_from[0]["hole"]["position"], json!([3.0, 2.0, 0.01]));
-    assert_eq!(after.made_from[1]["hole"]["position"], json!([3.0, 2.0, 0.2]));
+    assert_eq!(after.made_from[0]["hole"]["position"], json!([3.0, 2.0, 0.2]));
+    assert_eq!(after.made_from[1]["hole"]["position"], json!([3.0, 2.0, 0.01]));
     near(volume(&s, "Plate"), drilled(6.0));
     // Undo puts the holes back where they were, in one step with the move.
     run(&mut s, "edit.undo", json!({}));
@@ -150,13 +150,17 @@ fn a_linked_parts_interface_comes_from_its_design_with_the_links_values() {
     let mut s = Session::default();
     run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 2, "corner": [-10, -10, -2], "body_name": "Plate"}));
     let inserted = run(&mut s, "component.insert_design", json!({"path": source, "name": "Wheel", "translate": [3, 2, 0]}));
+    // The linked part's own bodies are no target: their holes would not be in its file.
+    let linked_body = s.model.state().bodies.iter().map(|b| b.name.clone()).find(|n| n != "Plate").unwrap();
+    let err = s.execute("interface.place", &json!({"part": "Wheel", "interface": "Pivot", "targets": [linked_body]})).unwrap_err();
+    assert!(err.to_string().contains("is in a linked design"), "{err}");
     let listed = run(&mut s, "interface.list", json!({}));
     assert_eq!((&listed["interfaces"][0]["name"], &listed["interfaces"][0]["linked"]), (&json!("Pivot"), &json!(true)));
     run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": ["Plate"]}));
     near(volume(&s, "Plate"), drilled(6.0));
     let r = row(&s);
-    assert_eq!(r.made_from[0]["hole"]["position"], json!([3.0, 2.0, 0.01]));
-    assert_eq!(r.made_from[1]["hole"]["diameter"], json!(6.0), "the link's value, as a number");
+    assert_eq!(r.made_from[1]["hole"]["position"], json!([3.0, 2.0, 0.01]));
+    assert_eq!(r.made_from[0]["hole"]["diameter"], json!(6.0), "the link's value, as a number");
     // The link builds the part with another value: the sink follows.
     run(&mut s, "component.set_link_parameters", json!({"component": inserted["component"], "parameters": {"sink_d": "8 mm"}}));
     near(volume(&s, "Plate"), drilled(8.0));

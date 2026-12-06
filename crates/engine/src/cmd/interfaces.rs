@@ -377,6 +377,9 @@ fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, Strin
             out.push(json!({"imprint": imprint.name, "target": target, "blind": !through, "hole": hole}));
         }
     }
+    // Blind ones first: one that starts on the target's face must find it there, before a hole
+    // through it on the same axis has opened that face.
+    out.sort_by_key(|spec| spec["blind"].as_bool() != Some(true));
     Ok(out)
 }
 
@@ -436,6 +439,19 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
         let st = s.model.state();
         if let Some(gone) = names.iter().find(|n| st.body(n).is_none()) {
             return Err(bad(cmd, format!("no body `{gone}`")));
+        }
+        // The holes go into the target's own definition: a linked design's is in its file, which a
+        // hole made here would never reach.
+        for name in &names {
+            let owner = st.body(name).map(|b| s.doc.body_component(name, b.feature)).unwrap_or(0);
+            if s.doc.links.contains_key(&owner) {
+                return Err(bad(
+                    cmd,
+                    format!(
+                        "`{name}` is in a linked design: its holes would not be in its file; open that design to place them there, or break the link"
+                    ),
+                ));
+            }
         }
         Ok(names)
     };
