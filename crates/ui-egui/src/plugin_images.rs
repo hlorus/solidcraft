@@ -167,8 +167,7 @@ fn read(dir: &Path, plugin_id: &str, rel: &str) -> Result<String, String> {
 /// each plugin's name and its entries' icons, by plugin id, kept when the plugins are listed.
 /// The History's rows take `&'static str`s, and a plugin and its icons are few, so each new
 /// text is kept for the rest of the run.
-static FEATURE_LOOKS: std::sync::RwLock<BTreeMap<String, (&'static str, BTreeMap<String, &'static str>)>> =
-    std::sync::RwLock::new(BTreeMap::new());
+static FEATURE_LOOKS: std::sync::RwLock<BTreeMap<String, (&'static str, BTreeMap<String, &'static str>)>> = std::sync::RwLock::new(BTreeMap::new());
 
 fn kept(text: &str) -> &'static str {
     static KEPT: std::sync::Mutex<std::collections::BTreeSet<&'static str>> = std::sync::Mutex::new(std::collections::BTreeSet::new());

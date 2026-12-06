@@ -96,10 +96,6 @@ impl Document {
         let (now, now_err) = self.param_values();
         let (then, then_err) = before.param_values();
         let names: BTreeSet<&String> = now.keys().chain(then.keys()).chain(now_err.keys()).chain(then_err.keys()).collect();
-        names
-            .into_iter()
-            .filter(|name| now.get(*name) != then.get(*name) || now_err.get(*name) != then_err.get(*name))
-            .cloned()
-            .collect()
+        names.into_iter().filter(|name| now.get(*name) != then.get(*name) || now_err.get(*name) != then_err.get(*name)).cloned().collect()
     }
 }

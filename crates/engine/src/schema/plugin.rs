@@ -116,7 +116,8 @@ pub struct RunResult {
     pub messages: Vec<PluginMessage>,
     /// The fuel and host calls the entry used, each beside its limit. Omitted when no entry ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage: Option<craft_plugin::RunUsage>,    /// A feature entry's run: the feature it made (RFC 0002 phase 3), as `plugin.feature` reports
+    pub usage: Option<craft_plugin::RunUsage>,
+    /// A feature entry's run: the feature it made (RFC 0002 phase 3), as `plugin.feature` reports
     /// it, without the entry's result, which is `result`. Omitted for any other entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feature: Option<Value>,

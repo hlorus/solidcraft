@@ -120,8 +120,7 @@ fn clear(s: &mut Session, id: u64) -> Result<(usize, Previous)> {
 /// the same kinds: features made on the output name its faces and edges by those ids
 /// (`F12:side`), and find them again. Returns the features' ids now.
 fn keep_ids(doc: &mut Document, previous: &Previous, features: Vec<u64>) -> Vec<u64> {
-    let kinds: Vec<Discriminant<FeatureKind>> =
-        features.iter().filter_map(|id| doc.feature(*id)).map(|f| std::mem::discriminant(&f.kind)).collect();
+    let kinds: Vec<Discriminant<FeatureKind>> = features.iter().filter_map(|id| doc.feature(*id)).map(|f| std::mem::discriminant(&f.kind)).collect();
     let same = kinds.len() == previous.len() && kinds.iter().zip(previous).all(|(k, (_, old))| k == old);
     if !same || previous.iter().any(|(old, _)| doc.feature(*old).is_some()) {
         return features;
