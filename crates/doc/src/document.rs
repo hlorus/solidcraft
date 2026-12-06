@@ -3886,6 +3886,12 @@ pub enum FeatureKind {
     Plugin {
         run: crate::PluginRun,
     },
+    /// A part's interface placed against target bodies ([`crate::interfaces`]). It builds nothing
+    /// itself: the holes it made follow it in the timeline as ordinary features, and the engine
+    /// makes them again when the part moves or the values they were made from change.
+    Imprint {
+        run: crate::ImprintRun,
+    },
 }
 
 fn zero_translate() -> [Expr; 3] {
@@ -5289,6 +5295,7 @@ impl FeatureKind {
             FeatureKind::Repair { .. } => "RepairFeature",
             FeatureKind::CapturePosition { .. } => "CapturePositionFeature",
             FeatureKind::Plugin { .. } => "PluginFeature",
+            FeatureKind::Imprint { .. } => "ImprintFeature",
         }
     }
 
@@ -5398,6 +5405,7 @@ impl FeatureKind {
             FeatureKind::Repair { .. } => "repair",
             FeatureKind::CapturePosition { .. } => "capture_position",
             FeatureKind::Plugin { .. } => "plugin",
+            FeatureKind::Imprint { .. } => "imprint",
         }
     }
 
@@ -5506,6 +5514,7 @@ impl FeatureKind {
             "RepairFeature" => "repair",
             "CapturePositionFeature" => "capture_position",
             "PluginFeature" => "plugin",
+            "ImprintFeature" => "imprint",
             _ => return None,
         })
     }
@@ -5629,6 +5638,7 @@ impl FeatureKind {
             FeatureKind::Repair { .. } => DefaultFeatureKind::Repair,
             FeatureKind::CapturePosition { .. } => DefaultFeatureKind::CapturePosition,
             FeatureKind::Plugin { .. } => DefaultFeatureKind::Plugin,
+            FeatureKind::Imprint { .. } => DefaultFeatureKind::Imprint,
         }
     }
 }
@@ -5781,6 +5791,7 @@ define_default_feature_kinds!(
     Repair => ("Repair", "feature_name.Repair", Some("ui.feature_kind.repair")),
     CapturePosition => ("CapturePosition", "feature_name.CapturePosition", Some("cmd.component_capture_position")),
     Plugin => ("Feature", "feature_name.Feature", None),
+    Imprint => ("Imprint", "feature_name.Imprint", None),
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -6346,6 +6357,10 @@ pub struct Document {
     /// Components that are standard parts (by component id): what to rebuild them from.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub parts: std::collections::BTreeMap<u64, StandardPart>,
+    /// Part interfaces: where a component meets others, and what they must have there
+    /// ([`crate::interfaces`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interfaces: Vec<crate::Interface>,
     /// Components linked to another design file (by component id).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub links: std::collections::BTreeMap<u64, DesignLink>,
@@ -6791,6 +6806,7 @@ impl Document {
             plastic: Default::default(),
             configs: Default::default(),
             parts: Default::default(),
+            interfaces: Default::default(),
             links: Default::default(),
             linked_bodies_left_out: false,
             body_components: Default::default(),

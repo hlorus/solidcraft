@@ -91,6 +91,9 @@ jobs:
           cat tests.txt
           du -sh target
       - name: Design format and plugin feature records
-        run: $(grep '^solidcraft_doc=' tests.txt | cut -d= -f2) format plugin_feature
+        run: $(grep '^solidcraft_doc=' tests.txt | cut -d= -f2) format plugin_feature feature_walk
       - name: Engine plugin tests
         run: $(grep '^solidcraft_engine=' tests.txt | cut -d= -f2) "${{ inputs.filter || 'plugin::' }}"
+      - name: Engine part interface tests
+        if: ${{ !inputs.filter }}
+        run: $(grep '^solidcraft_engine=' tests.txt | cut -d= -f2) "interfaces::"
