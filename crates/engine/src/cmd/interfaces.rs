@@ -362,15 +362,11 @@ fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, Strin
         let start = *start;
         let dir = if imprint.against { -axis } else { axis };
         let through = !imprint.hole.contains_key("depth") && !imprint.hole.contains_key("to");
-        let from = at + axis * start;
+        // A through hole drills from just before its start, wherever that is; a blind one starts
+        // on the target's first face its direction meets, its depth measured from there: found
+        // when it is drilled ([`drill`]), on the target as it is without the row's holes.
+        let p = at + axis * start - if through { dir * THROUGH_RUN_IN } else { Vec3::new(0.0, 0.0, 0.0) };
         for target in targets {
-            // A through hole drills from just before its start, wherever that is; a blind one
-            // starts on the target's first face its direction meets, its depth measured from there.
-            let p = if through {
-                from - dir * THROUGH_RUN_IN
-            } else {
-                entry(s, &doc, target, from, dir).map_err(|why| format!("imprint `{}`: {why}", imprint.name))?
-            };
             let mut hole = imprint.hole.clone();
             hole.insert("position".into(), json!([tidy(p.x), tidy(p.y), tidy(p.z)]));
             hole.insert("direction".into(), json!([tidy(dir.x), tidy(dir.y), tidy(dir.z)]));
@@ -378,7 +374,7 @@ fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, Strin
             if through {
                 hole.insert("from_position".into(), json!(true));
             }
-            out.push(json!({"imprint": imprint.name, "target": target, "hole": hole}));
+            out.push(json!({"imprint": imprint.name, "target": target, "blind": !through, "hole": hole}));
         }
     }
     Ok(out)
@@ -404,6 +400,18 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
     let made = (|| -> Result<()> {
         for spec in specs {
             let mut hole = spec["hole"].clone();
+            if spec["blind"].as_bool() == Some(true) {
+                let target = spec["target"].as_str().unwrap_or_default();
+                let read = |k: &str| -> Option<Vec3> {
+                    let v: Vec<f64> = serde_json::from_value(hole[k].clone()).ok()?;
+                    Some(Vec3::new(*v.first()?, *v.get(1)?, *v.get(2)?))
+                };
+                let (Some(from), Some(dir)) = (read("position"), read("direction")) else { continue };
+                let doc = s.placed_document().into_owned();
+                let p = entry(s, &doc, target, from, dir)
+                    .map_err(|why| bad("interface.place", format!("imprint `{}`: {why}", spec["imprint"].as_str().unwrap_or(""))))?;
+                hole["position"] = json!([tidy(p.x), tidy(p.y), tidy(p.z)]);
+            }
             let base = format!("{interface} {}", spec["imprint"].as_str().unwrap_or("hole"));
             let free = (1..).map(|k| if k == 1 { base.clone() } else { format!("{base} {k}") }).find(|n| s.doc.find_feature(n).is_none());
             hole["name"] = json!(free);
@@ -487,6 +495,8 @@ fn remake(s: &mut Session, id: u64, run: &ImprintRun, specs: Vec<Value>) -> Resu
                 s.doc_mut().delete_feature(*feature)?;
             }
         }
+        // the targets as they are without the row's holes, for where blind ones start
+        s.refresh();
         let anchor = marker_anchor(&s.doc);
         let row = s.doc.feature_index(id).ok_or_else(|| bad("interface.place", "the row went with its holes"))?;
         s.doc_mut().marker = Some((row + 1).min(s.doc.features.len()));

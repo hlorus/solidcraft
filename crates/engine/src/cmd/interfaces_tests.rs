@@ -73,12 +73,13 @@ fn the_holes_follow_the_part_when_it_moves_and_keep_their_ids() {
     let wheel = plate_and_wheel(&mut s);
     run(&mut s, "interface.place", json!({"part": wheel, "interface": "Pivot", "targets": ["Plate"]}));
     let before = row(&s);
+    run(&mut s, "occurrence.ground", json!({"occurrence": wheel, "grounded": false}));
     run(&mut s, "occurrence.move", json!({"occurrence": wheel, "translate": [3, 2, 0]}));
     let after = row(&s);
     assert_eq!(after.features, before.features, "the same holes, made again");
     assert_eq!(after.error, None);
     assert_eq!(after.made_from[0]["hole"]["position"], json!([3.0, 2.0, 0.01]));
-    assert_eq!(after.made_from[1]["hole"]["position"], json!([3.0, 2.0, 0.0]));
+    assert_eq!(after.made_from[1]["hole"]["position"], json!([3.0, 2.0, 0.2]));
     near(volume(&s, "Plate"), drilled(6.0));
     // Undo puts the holes back where they were, in one step with the move.
     run(&mut s, "edit.undo", json!({}));
