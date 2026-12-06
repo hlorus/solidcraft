@@ -78,7 +78,7 @@ fn the_holes_follow_the_part_when_it_moves_and_keep_their_ids() {
     assert_eq!(after.features, before.features, "the same holes, made again");
     assert_eq!(after.error, None);
     assert_eq!(after.made_from[0]["hole"]["position"], json!([3.0, 2.0, 0.01]));
-    assert_eq!(after.made_from[1]["hole"]["position"], json!([3.0, 2.0, 0.2]));
+    assert_eq!(after.made_from[1]["hole"]["position"], json!([3.0, 2.0, 0.0]));
     near(volume(&s, "Plate"), drilled(6.0));
     // Undo puts the holes back where they were, in one step with the move.
     run(&mut s, "edit.undo", json!({}));
@@ -125,4 +125,62 @@ fn an_interface_is_kept_listed_replaced_and_deleted_on_its_component() {
     }
     run(&mut s, "interface.define", json!({"name": "Pivot", "component": "Wheel", "delete": true}));
     assert!(s.doc.interfaces.is_empty());
+}
+
+#[test]
+fn a_linked_parts_interface_comes_from_its_design_with_the_links_values() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-interfaces-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("wheel.solidcraft");
+    let mut part = Session::default();
+    run(&mut part, "parameters.add", json!({"name": "sink_d", "expression": "6 mm"}));
+    run(&mut part, "solid.box", json!({"length": 4, "width": 4, "height": 1, "corner": [-2, -2, 0.5]}));
+    run(
+        &mut part,
+        "interface.define",
+        json!({"name": "Pivot", "component": "root", "imprints": [
+            {"name": "Pivot hole", "against": true, "hole": {"diameter": "0.5 mm", "type": "simple"}},
+            {"name": "Sink", "kind": "sink", "start": "0.2 mm", "against": true, "hole": {"diameter": "sink_d", "depth": "0.3 mm", "type": "simple"}}
+        ]}),
+    );
+    run(&mut part, "file.save", json!({"path": source}));
+
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 2, "corner": [-10, -10, -2], "body_name": "Plate"}));
+    let inserted = run(&mut s, "component.insert_design", json!({"path": source, "name": "Wheel", "translate": [3, 2, 0]}));
+    let listed = run(&mut s, "interface.list", json!({}));
+    assert_eq!((&listed["interfaces"][0]["name"], &listed["interfaces"][0]["linked"]), (&json!("Pivot"), &json!(true)));
+    run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": ["Plate"]}));
+    near(volume(&s, "Plate"), drilled(6.0));
+    let r = row(&s);
+    assert_eq!(r.made_from[0]["hole"]["position"], json!([3.0, 2.0, 0.01]));
+    assert_eq!(r.made_from[1]["hole"]["diameter"], json!(6.0), "the link's value, as a number");
+    // The link builds the part with another value: the sink follows.
+    run(&mut s, "component.set_link_parameters", json!({"component": inserted["component"], "parameters": {"sink_d": "8 mm"}}));
+    near(volume(&s, "Plate"), drilled(8.0));
+    assert_eq!(row(&s).features, r.features);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_keep_out_names_the_bodies_that_take_its_room_until_a_sink_makes_it() {
+    let mut s = Session::default();
+    plate_and_wheel(&mut s);
+    // The wheel's room below it: 5 mm wide, from its origin 0.25 mm down; the plate's top is at 0.
+    run(
+        &mut s,
+        "interface.define",
+        json!({"name": "Room", "component": "Wheel", "imprints": [
+            {"name": "Wheel room", "kind": "keepout", "against": true, "hole": {"diameter": "5 mm", "depth": "0.25 mm"}}
+        ]}),
+    );
+    let clashes = run(&mut s, "interface.check", json!({}))["clashes"].clone();
+    assert_eq!(clashes.as_array().unwrap().len(), 1, "{clashes}");
+    assert_eq!(clashes[0]["body"], "Plate");
+    let pi = std::f64::consts::PI;
+    near(clashes[0]["volume"].as_f64().unwrap(), pi * 6.25 * 0.25);
+    // The sink (6 mm wide, 0.3 mm deep) leaves the room free.
+    run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": {"Sink": ["Plate"]}}));
+    assert_eq!(run(&mut s, "interface.check", json!({}))["clashes"], json!([]));
 }
