@@ -91,6 +91,8 @@ mod names;
 pub mod naming;
 mod occurrence_tree;
 mod params;
+pub mod plugin_feature;
+pub use plugin_feature::PluginRun;
 pub mod persistent_name;
 pub mod physical_material;
 mod piece_names;
