@@ -1,0 +1,60 @@
+# Fork build: the Linux AppImage of this branch on GitHub's free runners
+# (upstream's own builds run on Blacksmith runners, only in tangency-labs).
+# Runs on every push to the `dev` branch and from Actions > Fork build >
+# Run workflow. Same toolchain and packaging script as upstream's test builds
+# (.github/workflows/test-build.yml); the version reads
+# `<Cargo.toml version>-test+fork.<shortsha>`, a development build the in-app
+# updater never replaces.
+name: Fork build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  linux:
+    name: Linux AppImage
+    # The release's runner image: the binaries only need glibc >= 2.35.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils appstream zsync
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: fork-linux-x86_64
+      - name: Version
+        run: |
+          base="$(awk '/^\[/ { p = ($0 == "[workspace.package]"); next } p && $1 == "version" { gsub(/[" ]/, "", $3); print $3; exit }' Cargo.toml)"
+          echo "SOLIDCRAFT_VERSION=${base%%-*}-test+fork.${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
+      - name: Build and package (AppImage)
+        run: packaging/linux/package.sh --formats appimage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: solidcraft-fork-${{ github.sha }}-linux-appimage
+          path: dist/release/*.AppImage
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
