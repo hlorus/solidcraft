@@ -259,6 +259,7 @@ mod generator;
 mod generator_tests;
 mod hole_callout;
 pub(crate) mod inspect;
+pub(crate) mod interfaces;
 mod interference;
 pub(crate) mod joints;
 mod libraries;
@@ -808,6 +809,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(control_net::COMMANDS.iter());
     v.extend(plugin::COMMANDS.iter());
     v.extend(plugin_feature::COMMANDS.iter());
+    v.extend(interfaces::COMMANDS.iter());
     v.extend(plugin_storage::COMMANDS.iter());
     v.extend(construct::COMMANDS.iter());
     v.extend(sheet::COMMANDS.iter());
