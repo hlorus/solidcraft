@@ -499,7 +499,17 @@ pub(crate) fn icon_of(k: &FeatureKind) -> &'static str {
         FeatureKind::SurfaceExtend { .. } => "surface_extend",
         FeatureKind::SurfaceTrim { .. } => "surface_trim",
         FeatureKind::SurfaceFillet { .. } | FeatureKind::SurfaceChamfer { .. } => "surface_fillet",
+        FeatureKind::Plugin { run } => crate::plugin_images::feature_icon(&run.plugin, &run.entry),
         other => crate::workspace::feature_icon(other).unwrap_or("feature"),
+    }
+}
+
+/// A feature's type as its tooltip names it: the kind's type name, or for a feature a plugin made,
+/// the plugin's name.
+pub(crate) fn type_of(k: &FeatureKind) -> &'static str {
+    match k {
+        FeatureKind::Plugin { run } => crate::plugin_images::plugin_name(&run.plugin),
+        other => other.type_name(),
     }
 }
 
@@ -954,7 +964,7 @@ pub(crate) fn feature_tip(app: &SolveApp, id: u64) -> Option<StatusTip> {
         return None;
     }
     let feature = app.session.doc.features.iter().find(|f| f.id == id)?;
-    let mut tip = feature_status_tip(&feature.name, feature.kind.type_name(), Some(result));
+    let mut tip = feature_status_tip(&feature.name, type_of(&feature.kind), Some(result));
     if let Some(report) = result.import_report.as_ref().filter(|r| !r.issues.is_empty()) {
         // A blank line before the details.
         tip.tail.push('\n');
@@ -1361,7 +1371,7 @@ type BarFeature = (u64, String, &'static str, bool, &'static str, TimelineKind);
 /// What the bar reads from one feature: id, name, icon, suppressed, type name and kind. The rows
 /// are built from it and checked against it, so the check compares exactly what the build reads.
 fn bar_feature(f: &solidcraft_engine::doc::Feature) -> (u64, &str, &'static str, bool, &'static str, TimelineKind) {
-    (f.id, f.name.as_str(), icon_of(&f.kind), f.suppressed, f.kind.type_name(), TimelineKind::of(&f.kind))
+    (f.id, f.name.as_str(), icon_of(&f.kind), f.suppressed, type_of(&f.kind), TimelineKind::of(&f.kind))
 }
 
 /// What tells the bar that the document may have changed since its rows were last checked: the

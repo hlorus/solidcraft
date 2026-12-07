@@ -419,6 +419,7 @@ pub(super) fn fixtures() -> Vec<(&'static str, Value)> {
         ("mesh_reduce", json!({"type": "mesh_reduce", "body": "B", "triangle_count": 10})),
         ("mesh_import", json!({"type": "mesh_import", "file": "a.stl", "meshes": []})),
         ("repair", json!({"type": "repair", "body": "B", "gap": "repair.gap", "patch_holes": true})),
+        ("plugin", json!({"type":"plugin","run":{"plugin":"sample","entry":"make","params":{"width":"plugin.width"},"approval":"a","features":[7]}})),
     ]
 }
 

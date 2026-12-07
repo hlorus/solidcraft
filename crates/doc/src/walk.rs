@@ -35,6 +35,8 @@ pub(crate) trait Walk {
 }
 
 impl Walk for String {}
+// A plugin's own input (a feature a plugin made): nothing the design walks.
+impl Walk for serde_json::Value {}
 impl Walk for std::sync::Arc<str> {}
 impl Walk for bool {}
 impl Walk for u64 {}
