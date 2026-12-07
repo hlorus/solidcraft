@@ -421,6 +421,7 @@ pub(super) fn fixtures() -> Vec<(&'static str, Value)> {
         ("mesh_import", json!({"type": "mesh_import", "file": "a.stl", "meshes": []})),
         ("repair", json!({"type": "repair", "body": "B", "gap": "repair.gap", "patch_holes": true})),
         ("plugin", json!({"type":"plugin","run":{"plugin":"sample","entry":"make","params":{"width":"plugin.width"},"approval":"a","features":[7]}})),
+        ("imprint", json!({"type":"imprint","run":{"part":3,"interface":"Pivot","targets":{"Hole":["Plate"]},"features":[7]}})),
     ]
 }
 

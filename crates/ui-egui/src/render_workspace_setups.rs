@@ -503,6 +503,7 @@ pub(super) fn same_model_source(app: &SolveApp, document: &std::sync::Weak<solid
         plastic,
         parts,
         gears,
+        interfaces,
         links,
         linked_bodies_left_out,
         configs,

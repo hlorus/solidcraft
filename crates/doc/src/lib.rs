@@ -96,6 +96,8 @@ mod occurrence_tree;
 mod params;
 pub mod plugin_feature;
 pub use plugin_feature::PluginRun;
+pub mod interfaces;
+pub use interfaces::{Imprint, ImprintKind, ImprintRun, Interface};
 pub mod persistent_name;
 pub mod physical_material;
 mod piece_names;

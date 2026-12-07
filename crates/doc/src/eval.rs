@@ -27590,6 +27590,8 @@ fn eval_feature_kind(
         }
         // A feature a plugin made builds nothing itself: the features its run made follow it.
         FeatureKind::Plugin { .. } => Ok(()),
+        // Nor does an interface placed against bodies: the holes it made follow it.
+        FeatureKind::Imprint { .. } => Ok(()),
         FeatureKind::BodyTransfer { bodies, from, to, transform } => {
             crate::body_transfer::evaluate(doc, st, &crate::plain(bodies), *from, *to, *transform)
         }

@@ -1,0 +1,191 @@
+//! Part interfaces (prototype): a part's interface placed against a plate drills its imprints into
+//! the plate, and the holes follow the part and the values they were made from.
+use serde_json::Value;
+use solidcraft_derive::json;
+
+use crate::Session;
+
+fn run(s: &mut Session, command: &str, p: Value) -> Value {
+    s.execute(command, &p).unwrap_or_else(|e| panic!("{command} {p}: {e}"))
+}
+
+fn volume(s: &Session, name: &str) -> f64 {
+    solidcraft_kernel::measure(&s.model.state().body(name).unwrap().body).unwrap().volume
+}
+
+fn near(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-4, "{a} != {b}");
+}
+
+/// A 20 × 20 × 2 mm plate whose top is at z = 0, and a part "Wheel" above it (a small block from
+/// z = 0.5) with an interface "Pivot" at its origin: a 0.5 mm pivot hole through what is below it
+/// and a 6 mm sink `sink_d` wide, 0.3 mm deep, from just above the plate. → the wheel's occurrence.
+fn plate_and_wheel(s: &mut Session) -> u64 {
+    run(s, "parameters.add", json!({"name": "sink_d", "expression": "6 mm"}));
+    run(s, "solid.box", json!({"length": 20, "width": 20, "height": 2, "corner": [-10, -10, -2], "body_name": "Plate"}));
+    let wheel = run(s, "component.create", json!({"name": "Wheel"}));
+    run(s, "solid.box", json!({"length": 4, "width": 4, "height": 1, "corner": [-2, -2, 0.5]}));
+    run(s, "component.activate", json!({"component": "root"}));
+    run(
+        s,
+        "interface.define",
+        json!({"name": "Pivot", "component": "Wheel", "imprints": [
+            {"name": "Pivot hole", "against": true, "hole": {"diameter": "0.5 mm", "type": "simple"}},
+            {"name": "Sink", "kind": "sink", "start": "0.2 mm", "against": true, "hole": {"diameter": "sink_d", "depth": "0.3 mm", "type": "simple"}}
+        ]}),
+    );
+    wheel["occurrence"].as_u64().unwrap()
+}
+
+/// The plate less the sink and the pivot hole below it.
+fn drilled(sink_d: f64) -> f64 {
+    let pi = std::f64::consts::PI;
+    800.0 - pi * (sink_d / 2.0).powi(2) * 0.3 - pi * 0.25f64.powi(2) * 1.7
+}
+
+fn row(s: &Session) -> solidcraft_doc::ImprintRun {
+    s.doc.imprint_features().next().and_then(|f| f.imprint_run()).cloned().expect("an imprint row")
+}
+
+#[test]
+fn an_interface_placed_against_a_plate_drills_its_imprints_and_keeps_a_row_before_them() {
+    let mut s = Session::default();
+    plate_and_wheel(&mut s);
+    let placed = run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": ["Plate"]}));
+    near(volume(&s, "Plate"), drilled(6.0));
+    let r = row(&s);
+    assert_eq!(r.features.len(), 2, "{r:?}");
+    let at = |id: u64| s.doc.feature_index(id).unwrap();
+    let id = placed["feature"].as_u64().unwrap();
+    assert_eq!(at(r.features[0]), at(id) + 1, "the holes follow the row");
+    assert_eq!(s.doc.feature(id).unwrap().name, "Wheel Pivot");
+    let names: Vec<&str> = r.features.iter().map(|f| s.doc.feature(*f).unwrap().name.as_str()).collect();
+    assert_eq!(names, ["Pivot Sink", "Pivot Pivot hole"], "blind ones first");
+    assert!(s.doc.made_by_rows().count() == 2);
+    // A keep-out or an imprint nobody named a body for cuts nothing; a body that isn't there is refused.
+    let err = s.execute("interface.place", &json!({"part": "Wheel", "interface": "Pivot", "targets": ["Nothing"]})).unwrap_err();
+    assert!(err.to_string().contains("no body `Nothing`"), "{err}");
+}
+
+#[test]
+fn the_holes_follow_the_part_when_it_moves_and_keep_their_ids() {
+    let mut s = Session::default();
+    let wheel = plate_and_wheel(&mut s);
+    run(&mut s, "interface.place", json!({"part": wheel, "interface": "Pivot", "targets": ["Plate"]}));
+    let before = row(&s);
+    run(&mut s, "occurrence.ground", json!({"occurrence": wheel, "grounded": false}));
+    run(&mut s, "occurrence.move", json!({"occurrence": wheel, "translate": [3, 2, 0]}));
+    let after = row(&s);
+    assert_eq!(after.features, before.features, "the same holes, made again");
+    assert_eq!(after.error, None);
+    assert_eq!(after.made_from[0]["hole"]["position"], json!([3.0, 2.0, 0.2]));
+    assert_eq!(after.made_from[1]["hole"]["position"], json!([3.0, 2.0, 0.01]));
+    near(volume(&s, "Plate"), drilled(6.0));
+    // Undo puts the holes back where they were, in one step with the move.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(row(&s).made_from, before.made_from);
+}
+
+#[test]
+fn a_parameter_the_interface_names_changes_the_hole() {
+    let mut s = Session::default();
+    plate_and_wheel(&mut s);
+    run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": {"Sink": ["Plate"]}}));
+    assert_eq!(row(&s).features.len(), 1, "only the sink was asked for");
+    let pi = std::f64::consts::PI;
+    near(volume(&s, "Plate"), 800.0 - pi * 9.0 * 0.3);
+    run(&mut s, "parameters.change", json!({"name": "sink_d", "expression": "8 mm"}));
+    near(volume(&s, "Plate"), 800.0 - pi * 16.0 * 0.3);
+}
+
+#[test]
+fn deleting_the_row_deletes_its_holes() {
+    let mut s = Session::default();
+    plate_and_wheel(&mut s);
+    let placed = run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": ["Plate"]}));
+    let holes = row(&s).features;
+    run(&mut s, "timeline.delete", json!({"feature": placed["feature"]}));
+    assert!(holes.iter().all(|h| s.doc.feature(*h).is_none()));
+    near(volume(&s, "Plate"), 800.0);
+}
+
+#[test]
+fn an_interface_is_kept_listed_replaced_and_deleted_on_its_component() {
+    let mut s = Session::default();
+    plate_and_wheel(&mut s);
+    let listed = run(&mut s, "interface.list", json!({"component": "Wheel"}));
+    assert_eq!(listed["interfaces"][0]["name"], "Pivot");
+    assert_eq!(listed["interfaces"][0]["imprints"][1]["kind"], "sink");
+    for bad in [
+        json!({"name": "X", "component": "Wheel", "imprints": []}),
+        json!({"name": "X", "component": "Wheel", "imprints": [{"name": "A", "hole": {}}]}),
+        json!({"name": "X", "component": "Wheel", "imprints": [{"name": "A", "hole": {"diameter": 1, "position": [0, 0, 0]}}]}),
+        json!({"name": "X", "component": "Wheel", "axis": [0, 0, 0], "imprints": [{"name": "A", "hole": {"diameter": 1}}]}),
+    ] {
+        assert!(s.execute("interface.define", &bad).is_err(), "{bad}");
+    }
+    run(&mut s, "interface.define", json!({"name": "Pivot", "component": "Wheel", "delete": true}));
+    assert!(s.doc.interfaces.is_empty());
+}
+
+#[test]
+fn a_linked_parts_interface_comes_from_its_design_with_the_links_values() {
+    let dir = std::env::temp_dir().join(format!("solidcraft-interfaces-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("wheel.solidcraft");
+    let mut part = Session::default();
+    run(&mut part, "parameters.add", json!({"name": "sink_d", "expression": "6 mm"}));
+    run(&mut part, "solid.box", json!({"length": 4, "width": 4, "height": 1, "corner": [-2, -2, 0.5]}));
+    run(
+        &mut part,
+        "interface.define",
+        json!({"name": "Pivot", "component": "root", "imprints": [
+            {"name": "Pivot hole", "against": true, "hole": {"diameter": "0.5 mm", "type": "simple"}},
+            {"name": "Sink", "kind": "sink", "start": "0.2 mm", "against": true, "hole": {"diameter": "sink_d", "depth": "0.3 mm", "type": "simple"}}
+        ]}),
+    );
+    run(&mut part, "file.save", json!({"path": source}));
+
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 2, "corner": [-10, -10, -2], "body_name": "Plate"}));
+    let inserted = run(&mut s, "component.insert_design", json!({"path": source, "name": "Wheel", "translate": [3, 2, 0]}));
+    // The linked part's own bodies are no target: their holes would not be in its file.
+    let linked_body = s.model.state().bodies.iter().map(|b| b.name.clone()).find(|n| n != "Plate").unwrap();
+    let err = s.execute("interface.place", &json!({"part": "Wheel", "interface": "Pivot", "targets": [linked_body]})).unwrap_err();
+    assert!(err.to_string().contains("is in a linked design"), "{err}");
+    let listed = run(&mut s, "interface.list", json!({}));
+    assert_eq!((&listed["interfaces"][0]["name"], &listed["interfaces"][0]["linked"]), (&json!("Pivot"), &json!(true)));
+    run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": ["Plate"]}));
+    near(volume(&s, "Plate"), drilled(6.0));
+    let r = row(&s);
+    assert_eq!(r.made_from[1]["hole"]["position"], json!([3.0, 2.0, 0.01]));
+    assert_eq!(r.made_from[0]["hole"]["diameter"], json!(6.0), "the link's value, as a number");
+    // The link builds the part with another value: the sink follows.
+    run(&mut s, "component.set_link_parameters", json!({"component": inserted["component"], "parameters": {"sink_d": "8 mm"}}));
+    near(volume(&s, "Plate"), drilled(8.0));
+    assert_eq!(row(&s).features, r.features);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_keep_out_names_the_bodies_that_take_its_room_until_a_sink_makes_it() {
+    let mut s = Session::default();
+    plate_and_wheel(&mut s);
+    // The wheel's room below it: 5 mm wide, from its origin 0.25 mm down; the plate's top is at 0.
+    run(
+        &mut s,
+        "interface.define",
+        json!({"name": "Room", "component": "Wheel", "imprints": [
+            {"name": "Wheel room", "kind": "keepout", "against": true, "hole": {"diameter": "5 mm", "depth": "0.25 mm"}}
+        ]}),
+    );
+    let clashes = run(&mut s, "interface.check", json!({}))["clashes"].clone();
+    assert_eq!(clashes.as_array().unwrap().len(), 1, "{clashes}");
+    assert_eq!(clashes[0]["body"], "Plate");
+    let pi = std::f64::consts::PI;
+    near(clashes[0]["volume"].as_f64().unwrap(), pi * 6.25 * 0.25);
+    // The sink (6 mm wide, 0.3 mm deep) leaves the room free.
+    run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": {"Sink": ["Plate"]}}));
+    assert_eq!(run(&mut s, "interface.check", json!({}))["clashes"], json!([]));
+}
