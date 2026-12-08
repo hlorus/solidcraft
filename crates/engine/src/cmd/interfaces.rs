@@ -36,7 +36,9 @@ pub static COMMANDS: &[CommandSpec] = &[
          no depth), against?: bool (goes against the axis), hole: solid.hole's parameters without position, \
          direction and targets: diameter | thread | clearance (fit?), head?, type?, cb_diameter?, cb_depth?, \
          cs_diameter?, cs_angle?, depth? (default through), …; strings may be expressions of the design's parameters}]; \
-         delete?: bool → {interface}: keeps the interface on the component, replacing the one of that name",
+         depth?: length a placing command sets the frame into the body the part goes into by default; \
+         each imprint's into?: seat|next (the body the part sits in, or the next one along the axis: for placing commands; \
+         the engine reads neither); delete?: bool → {interface}: keeps the interface on the component, replacing the one of that name",
     ),
     CommandSpec::new("interface.list", "Interfaces", list)
         .noundo()
@@ -67,6 +69,8 @@ struct DefineParams {
     axis: Option<[Value; 3]>,
     #[serde(default)]
     origin: Option<String>,
+    #[serde(default)]
+    depth: Option<Value>,
     #[serde(default)]
     imprints: Vec<Imprint>,
     #[serde(default)]
@@ -160,6 +164,12 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
         if i.name.trim().is_empty() || !seen.insert(i.name.clone()) {
             return Err(bad(cmd, format!("each imprint needs a name of its own (`{}`)", i.name)));
         }
+        if let Some(into) = &i.into
+            && into != "seat"
+            && into != "next"
+        {
+            return Err(bad(cmd, format!("imprint `{}`: `into` is seat or next", i.name)));
+        }
         if let Some(k) = PLACED.iter().find(|k| i.hole.contains_key(**k)) {
             return Err(bad(cmd, format!("imprint `{}`: the interface gives `{k}`", i.name)));
         }
@@ -179,7 +189,15 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    let interface = Interface { name: name.clone(), component: comp, at, axis, origin: p.origin, imprints: p.imprints };
+    let depth = match &p.depth {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let e = expr_text(v, "mm", "depth", cmd)?;
+            s.doc.eval(&e, Kind::Length).map_err(|why| bad(cmd, format!("`depth`: {why}")))?;
+            Some(e)
+        }
+    };
+    let interface = Interface { name: name.clone(), component: comp, at, axis, origin: p.origin, depth, imprints: p.imprints };
     let doc = s.doc_mut();
     match doc.interfaces.iter_mut().find(|i| i.component == comp && i.name == name) {
         Some(old) => *old = interface.clone(),

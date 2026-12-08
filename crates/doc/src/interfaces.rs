@@ -35,6 +35,10 @@ pub struct Interface {
     /// A joint origin of the part, by name, instead of `at` and `axis`: its frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// How deep a placing command sets the frame into the body the part goes into, unless told
+    /// otherwise (a length expression): a screw's head flush, half a pin. The engine doesn't read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<String>,
     #[serde(default)]
     pub imprints: Vec<Imprint>,
 }
@@ -76,6 +80,10 @@ pub struct Imprint {
     /// says or not. A seat under a head, a pin's hole, a wheel's room: where the part is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<String>,
+    /// Which body a placing command puts it into: `seat`, the body the part sits in, or `next`, the
+    /// next body along the axis beyond it (a tapped part, a located part). The engine doesn't read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub into: Option<String>,
     /// Goes against the axis instead of along it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub against: bool,

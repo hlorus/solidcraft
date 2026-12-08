@@ -36,6 +36,8 @@ pub struct Define {
     custom_axis: Option<[String; 3]>,
     /// A frame at a joint origin, kept as it was defined.
     origin: Option<String>,
+    /// How deep placing commands set it into its seat by default; empty: not said.
+    pub depth: String,
     pub imprints: Vec<Row>,
     /// The component and name of the interface last read into the form.
     loaded: Option<(u64, String)>,
@@ -55,12 +57,16 @@ pub struct Row {
     pub start: String,
     /// Where it ends: then it cuts from its start to here, and has no depth.
     pub end: String,
+    /// Which body placing commands put it into: 0 not said, 1 its seat, 2 the next one.
+    pub into: usize,
     pub against: bool,
     rest: Map<String, Value>,
 }
 
 const KINDS: [(ImprintKind, &str); 4] =
     [(ImprintKind::Hole, "Hole"), (ImprintKind::Seat, "Seat"), (ImprintKind::Sink, "Sink"), (ImprintKind::Keepout, "Keep-out")];
+/// Which body placing commands put an imprint into.
+const INTO: [(&str, &str); 2] = [("seat", "Its seat"), ("next", "The next part")];
 const AXES: [(&str, [&str; 3]); 6] = [
     ("+Z", ["0", "0", "1"]),
     ("−Z", ["0", "0", "-1"]),
@@ -80,6 +86,7 @@ impl Row {
             depth: String::new(),
             start: "0 mm".into(),
             end: String::new(),
+            into: 0,
             against: true,
             rest: Map::new(),
         }
@@ -94,6 +101,7 @@ impl Default for Define {
             axis: 0,
             custom_axis: None,
             origin: None,
+            depth: String::new(),
             imprints: vec![Row::new(0, "Hole")],
             loaded: None,
             frame_from: None,
@@ -215,6 +223,7 @@ pub fn for_feature(app: &SolveApp, kind: &FeatureKind) -> Option<(Kind, Vec<SelI
 fn load(k: &mut Define, iface: &Interface) {
     k.at = iface.at.clone();
     k.origin = iface.origin.clone();
+    k.depth = iface.depth.clone().unwrap_or_default();
     match AXES.iter().position(|(_, a)| a.iter().zip(&iface.axis).all(|(x, y)| y.trim() == *x)) {
         Some(i) => (k.axis, k.custom_axis) = (i, None),
         None => (k.axis, k.custom_axis) = (AXES.len(), Some(iface.axis.clone())),
@@ -235,6 +244,7 @@ fn load(k: &mut Define, iface: &Interface) {
                 depth,
                 start: imprint.start.clone().unwrap_or_else(|| "0 mm".into()),
                 end: imprint.end.clone().unwrap_or_default(),
+                into: INTO.iter().position(|(v, _)| imprint.into.as_deref() == Some(*v)).map_or(0, |i| i + 1),
                 against: imprint.against,
                 rest,
             }
@@ -316,16 +326,18 @@ pub fn define_rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Define, inp
     enter |= frame;
 
     let kinds: Vec<&str> = KINDS.iter().map(|(_, label)| *label).collect();
+    let intos: Vec<&str> = std::iter::once("Not said").chain(INTO.iter().map(|(_, label)| *label)).collect();
+    enter |= host.show([Field::expr("interface_depth", "Default depth", &mut k.depth, "how deep it sits, when placed")]);
     let titles: Vec<String> = k.imprints.iter().map(|r| if r.name.trim().is_empty() { "Imprint".into() } else { r.name.clone() }).collect();
-    let ids: Vec<[String; 8]> = k
+    let ids: Vec<[String; 9]> = k
         .imprints
         .iter()
-        .map(|r| ["heading", "name", "kind", "diameter", "depth", "start", "end", "against"].map(|role| format!("imprint_{}_{role}", r.key)))
+        .map(|r| ["heading", "name", "kind", "diameter", "depth", "start", "end", "into", "against"].map(|role| format!("imprint_{}_{role}", r.key)))
         .collect();
     let count = k.imprints.len();
     let mut removed = vec![false; count];
     let mut fields = Vec::new();
-    for (((row, [heading, name, kind, diameter, depth, start, end, against]), title), remove) in
+    for (((row, [heading, name, kind, diameter, depth, start, end, into, against]), title), remove) in
         k.imprints.iter_mut().zip(&ids).zip(&titles).zip(&mut removed)
     {
         fields.extend([
@@ -336,6 +348,7 @@ pub fn define_rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Define, inp
             Field::expr(depth, "Depth", &mut row.depth, "through"),
             Field::expr(start, "Start", &mut row.start, ""),
             Field::expr(end, "End", &mut row.end, "none: from its depth"),
+            Field::choice(into, "Goes into", &mut row.into, &intos),
             Field::toggle(against, "Against the axis", &mut row.against),
         ]);
     }
@@ -383,6 +396,7 @@ pub fn define_commands(app: &SolveApp, k: &Define, inputs: &[SelInput]) -> Resul
                 kind,
                 start: Some(r.start.trim().to_owned()).filter(|s| !s.is_empty()),
                 end,
+                into: r.into.checked_sub(1).and_then(|i| INTO.get(i)).map(|(v, _)| (*v).to_owned()),
                 against: r.against,
                 hole,
             };
@@ -390,6 +404,9 @@ pub fn define_commands(app: &SolveApp, k: &Define, inputs: &[SelInput]) -> Resul
         })
         .collect();
     let mut params = json!({"name": name, "component": component, "imprints": imprints});
+    if !k.depth.trim().is_empty() {
+        params["depth"] = json!(k.depth.trim());
+    }
     match &k.origin {
         Some(origin) => params["origin"] = json!(origin),
         None => {
