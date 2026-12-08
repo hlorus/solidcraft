@@ -1,0 +1,89 @@
+# Fork only: the UI crate's plugin dialog tests on a free runner, which upstream's CI can't
+# finish there (its test builds are killed for memory). One branch, one push.
+name: Fork UI tests
+
+on:
+  push:
+    branches: [ui-tests]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: UI plugin dialog tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      # Linking the engine's test binary alone peaked at about 15 GB of memory and 3 GB of swap.
+      - name: Swap
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
+          free -h; df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # the history, to give each file its last commit's time (below)
+          fetch-depth: 0
+          filter: blob:none
+      # Unchanged files keep their time, so Cargo doesn't rebuild our own crates from the cache.
+      - name: File times from git
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          tracked = set(subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout.decode().split("\0"))
+          log = subprocess.run(["git", "log", "--format=%x01%ct", "--name-only", "--no-renames"], capture_output=True, check=True).stdout.decode()
+          done = set()
+          for block in log.split("\x01")[1:]:
+              lines = block.splitlines()
+              t = int(lines[0])
+              for f in lines[1:]:
+                  if f and f not in done and f in tracked:
+                      done.add(f)
+                      os.utime(f, (t, t))
+          print(f"{len(done)} of {len(tracked)} files")
+          # Each folder the time of its newest file: build scripts that watch a folder (io's)
+          # otherwise see it changed by the checkout and rebuild everything built on them.
+          for root, dirs, files in os.walk(".", topdown=False):
+              if root.startswith("./.git") or root.startswith("./target"):
+                  continue
+              times = [os.lstat(os.path.join(root, n)).st_mtime for n in files + dirs if not os.path.islink(os.path.join(root, n))]
+              if times:
+                  os.utime(root, (max(times), max(times)))
+          PY
+      - uses: dtolnay/rust-toolchain@1.99.1
+      # The registry and git checkouts only: the build directory has its own cache below, which
+      # keeps our own crates (this action prunes them from a custom profile's directory).
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: fork-ui-tests-x86_64
+          cache-targets: "false"
+      # target/ whole: with the files' git times above, Cargo compiles only crates a commit changes.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: target
+          key: fork-ui-tests-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: fork-ui-tests-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      - name: Build the UI tests
+        run: |
+          mv .git "$RUNNER_TEMP/dotgit"
+          trap 'mv "$RUNNER_TEMP/dotgit" .git' EXIT
+          ( while true; do echo "== $(date -u +%H:%M) $(free -m | awk '/Mem:/ {printf "mem %s/%s MB ", $3, $2} /Swap:/ {printf "swap %s MB ", $3}')disk $(df -h / | awk 'NR==2 {print $4}') free"; sleep 120; done ) &
+          CARGO_BUILD_JOBS=2 cargo test --profile ci -p solidcraft-ui-egui --lib --no-run --message-format json > build.json
+          jq -r 'select(.profile.test == true and .executable != null) | .executable' build.json | tee test-bin.txt
+      # Saved before the tests, so a failing test doesn't cost the next run a full build.
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: target
+          key: fork-ui-tests-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+      # The binary runs without cargo, so it gets the stack upstream's .cargo/config.toml sets:
+      # without it, deep egui tests overflow the default 2 MiB test thread and abort the run.
+      - name: Plugin dialog, form field and interface dialog tests
+        env:
+          RUST_MIN_STACK: "8388608"
+        run: $(cat test-bin.txt) plugin form_fields dialogs_interface
