@@ -193,6 +193,28 @@ fn an_interface_goes_with_its_component() {
 }
 
 #[test]
+fn a_room_is_cut_where_it_meets_its_targets_and_not_into_one_it_doesnt_reach() {
+    let mut s = Session::default();
+    plate_and_wheel(&mut s);
+    // A bridge 3 mm above the plate; the wheel's room is two spans: one that reaches into the
+    // plate, one that reaches only into the bridge.
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 1, "corner": [-10, -10, 3], "body_name": "Bridge"}));
+    run(
+        &mut s,
+        "interface.define",
+        json!({"name": "Room", "component": "Wheel", "imprints": [
+            {"name": "Low", "kind": "sink", "start": "-0.5 mm", "end": "1 mm", "hole": {"diameter": "4 mm", "type": "simple"}},
+            {"name": "High", "kind": "sink", "start": "2 mm", "end": "3.5 mm", "hole": {"diameter": "2 mm", "type": "simple"}}
+        ]}),
+    );
+    run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Room", "targets": ["Plate", "Bridge"]}));
+    let pi = std::f64::consts::PI;
+    near(volume(&s, "Plate"), 800.0 - pi * 4.0 * 0.5);
+    near(volume(&s, "Bridge"), 400.0 - pi * 1.0 * 0.5);
+    assert_eq!(row(&s).features.len(), 2, "one hole each where it meets");
+}
+
+#[test]
 fn deleting_the_row_deletes_its_holes() {
     let mut s = Session::default();
     plate_and_wheel(&mut s);

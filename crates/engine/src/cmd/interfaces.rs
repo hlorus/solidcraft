@@ -395,7 +395,8 @@ fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, Strin
                 hole.insert("depth".into(), json!(format!("{} mm", tidy(length + SPAN_RUN_IN))));
                 hole.insert("from_position".into(), json!(true));
                 hole.insert("targets".into(), json!([target]));
-                out.push(json!({"imprint": imprint.name, "target": target, "blind": false, "span": tidy(length), "hole": hole}));
+                let sink = imprint.kind == ImprintKind::Sink;
+                out.push(json!({"imprint": imprint.name, "target": target, "blind": false, "span": tidy(length), "sink": sink, "hole": hole}));
             }
             continue;
         }
@@ -470,11 +471,22 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
                 None => from + dir * THROUGH_RUN_IN,
             };
             let imprint = spec["imprint"].as_str().unwrap_or("");
-            let p = entry(s, &doc, target, start, dir).map_err(|why| bad("interface.place", format!("imprint `{imprint}`: {why}")))?;
+            // A sink from its start to its end (a part's room) is cut where it meets a target, and
+            // not into one it doesn't reach: a mobile's room meets one plate with some of its
+            // spans, the other with others. Any other imprint must meet each of its targets.
+            let room = spec["sink"].as_bool() == Some(true);
+            let p = match entry(s, &doc, target, start, dir) {
+                Ok(p) => p,
+                Err(_) if room => continue,
+                Err(why) => return Err(bad("interface.place", format!("imprint `{imprint}`: {why}"))),
+            };
             // One from its start to its end meets its target before its end.
             if let Some(length) = span
                 && p.dist(start) > length + 1e-9
             {
+                if room {
+                    continue;
+                }
                 return Err(bad("interface.place", format!("imprint `{imprint}`: `{target}` is not between its start and its end")));
             }
             if blind {
