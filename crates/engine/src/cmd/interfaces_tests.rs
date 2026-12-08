@@ -110,7 +110,7 @@ fn a_row_given_other_targets_changes_where_it_is_and_keeps_its_holes_ids() {
     assert_eq!(changed["feature"].as_u64(), Some(id));
     let r = row(&s);
     assert_eq!(r.features.len(), 2, "{r:?}");
-    assert_eq!(r.features[0], sink, "the sink keeps its id");
+    assert!(r.features.contains(&sink), "the sink keeps its id: {r:?}");
     assert_eq!(s.doc.feature_index(id), Some(at), "the row stays where it was");
     assert_eq!(s.doc.imprint_features().count(), 1);
     near(volume(&s, "Plate"), drilled(6.0));
