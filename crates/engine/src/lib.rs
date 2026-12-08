@@ -5106,7 +5106,7 @@ impl Session {
                     && spec.undoable
                     && self.replacements == replacements
                     && spec.id != "interface.place"
-                    && self.doc.imprint_features().next().is_some()
+                    && (self.doc.imprint_features().next().is_some() || !self.doc.interfaces.is_empty())
                     && !Arc::ptr_eq(&self.doc, &before.doc) =>
             {
                 cmd::interfaces::follow(self).map(|()| value)

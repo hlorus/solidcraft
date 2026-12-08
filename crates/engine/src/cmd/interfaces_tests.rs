@@ -104,13 +104,17 @@ fn a_row_given_other_targets_changes_where_it_is_and_keeps_its_holes_ids() {
     plate_and_wheel(&mut s);
     let placed = run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": {"Sink": ["Plate"]}}));
     let id = placed["feature"].as_u64().unwrap();
-    let sink = row(&s).features[0];
+    let hole = row(&s).features[0];
     let at = s.doc.feature_index(id).unwrap();
-    let changed = run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": ["Plate"], "feature": id}));
+    // As many holes as before: they keep their ids.
+    let changed = run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": {"Pivot hole": ["Plate"]}, "feature": id}));
     assert_eq!(changed["feature"].as_u64(), Some(id));
-    let r = row(&s);
-    assert_eq!(r.features.len(), 2, "{r:?}");
-    assert!(r.features.contains(&sink), "the sink keeps its id: {r:?}");
+    assert_eq!(row(&s).features, [hole], "the same hole, made again");
+    let pi = std::f64::consts::PI;
+    near(volume(&s, "Plate"), 800.0 - pi * 0.0625 * 2.0);
+    // More of them: new ones, and the row stays where it was, one row.
+    run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": ["Plate"], "feature": id}));
+    assert_eq!(row(&s).features.len(), 2);
     assert_eq!(s.doc.feature_index(id), Some(at), "the row stays where it was");
     assert_eq!(s.doc.imprint_features().count(), 1);
     near(volume(&s, "Plate"), drilled(6.0));
