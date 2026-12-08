@@ -642,6 +642,13 @@ fn follow_suppression(s: &mut Session) {
 /// its interface changed) makes them again, in timeline order. One that can't keeps its holes and
 /// records why.
 pub(crate) fn follow(s: &mut Session) -> Result<()> {
+    // An interface goes with its component (a part a plugin feature makes again is a new one).
+    let gone = |doc: &Document, c: u64| c != 0 && !doc.components.iter().any(|k| k.id == c);
+    if s.doc.interfaces.iter().any(|i| gone(&s.doc, i.component)) {
+        let doc = s.doc_mut();
+        let kept: Vec<Interface> = doc.interfaces.iter().filter(|i| !gone(doc, i.component)).cloned().collect();
+        doc.interfaces = kept;
+    }
     follow_suppression(s);
     let rows: Vec<u64> = s.doc.imprint_features().filter(|f| !f.suppressed).map(|f| f.id).collect();
     for id in rows {

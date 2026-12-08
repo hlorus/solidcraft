@@ -180,6 +180,15 @@ fn an_imprint_with_an_end_cuts_from_its_start_to_its_end_wherever_the_part_is() 
 }
 
 #[test]
+fn an_interface_goes_with_its_component() {
+    let mut s = Session::default();
+    plate_and_wheel(&mut s);
+    let wheel = s.doc.components.iter().find(|c| c.name == "Wheel").map(|c| c.id).unwrap();
+    run(&mut s, "component.delete", json!({"component": wheel}));
+    assert!(s.doc.interfaces.is_empty(), "{:?}", s.doc.interfaces);
+}
+
+#[test]
 fn deleting_the_row_deletes_its_holes() {
     let mut s = Session::default();
     plate_and_wheel(&mut s);
