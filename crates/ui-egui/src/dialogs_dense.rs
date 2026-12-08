@@ -115,6 +115,8 @@ pub(super) fn command(kind: &Kind) -> Option<&'static str> {
         Kind::RotateMember(_) => Some("frame.rotate_member"),
         Kind::FrameTrim(_) => Some("frame.trim"),
         Kind::Gusset(_) => Some("frame.gusset"),
+        Kind::PlaceInterface(_) => Some("interface.place"),
+        Kind::DefineInterface(_) => Some("interface.define"),
         Kind::FramePlate(_) => Some("frame.plate"),
         Kind::CapturePosition(_) => Some("component.capture_position"),
         Kind::Pulley(_) => Some("pulley.insert"),
@@ -2175,6 +2177,8 @@ fn additional_rows(app: &mut SolveApp, d: &mut Dialog, host: &mut impl ToolBody)
         Kind::RotateMember(k) => enter |= crate::dialogs_rotate_member::rows(app, host, k, &mut d.inputs),
         Kind::FrameTrim(k) => enter |= crate::dialogs_frame::trim_rows(host, k),
         Kind::Gusset(k) => enter |= crate::dialogs_gusset::rows(app, host, k),
+        Kind::PlaceInterface(k) => enter |= crate::dialogs_interface::place_rows(app, host, k, &d.inputs),
+        Kind::DefineInterface(k) => enter |= crate::dialogs_interface::define_rows(app, host, k, &d.inputs),
         Kind::FramePlate(k) => enter |= crate::dialogs_frame_plate::rows(app, host, k),
         Kind::Assembly(k) => enter |= crate::dialogs_assembly::rows(app, host, k, &mut d.inputs, &mut d.active),
         Kind::Measure { result, show, dual_units, spacing, labels, .. } => {

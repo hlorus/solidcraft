@@ -99,6 +99,29 @@ fn a_parameter_the_interface_names_changes_the_hole() {
 }
 
 #[test]
+fn a_row_given_other_targets_changes_where_it_is_and_keeps_its_holes_ids() {
+    let mut s = Session::default();
+    plate_and_wheel(&mut s);
+    let placed = run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": {"Sink": ["Plate"]}}));
+    let id = placed["feature"].as_u64().unwrap();
+    let sink = row(&s).features[0];
+    let at = s.doc.feature_index(id).unwrap();
+    let changed = run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": ["Plate"], "feature": id}));
+    assert_eq!(changed["feature"].as_u64(), Some(id));
+    let r = row(&s);
+    assert_eq!(r.features.len(), 2, "{r:?}");
+    assert_eq!(r.features[0], sink, "the sink keeps its id");
+    assert_eq!(s.doc.feature_index(id), Some(at), "the row stays where it was");
+    assert_eq!(s.doc.imprint_features().count(), 1);
+    near(volume(&s, "Plate"), drilled(6.0));
+    // A change that can't be made leaves the row as it was.
+    let err = s.execute("interface.place", &json!({"part": "Wheel", "interface": "Pivot", "targets": ["Nothing"], "feature": id})).unwrap_err();
+    assert!(err.to_string().contains("no body `Nothing`"), "{err}");
+    assert_eq!(row(&s).features.len(), 2);
+    near(volume(&s, "Plate"), drilled(6.0));
+}
+
+#[test]
 fn deleting_the_row_deletes_its_holes() {
     let mut s = Session::default();
     plate_and_wheel(&mut s);

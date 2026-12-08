@@ -27,7 +27,7 @@ use super::plugin_feature::{Previous, keep_ids, marker_anchor, restore_marker};
 use crate::{Result, Session, params::bad};
 
 pub static COMMANDS: &[CommandSpec] = &[
-    CommandSpec::new("interface.define", "Define Interface", define).icon("hole").params(
+    CommandSpec::new("interface.define", "Define Interface", define).icon("hole").at("SOLID", "ASSEMBLE").params(
         "name; component?: id or name (default: the active one; 0 or root: the design itself); at?: [x,y,z] lengths or \
          length expressions (default the origin), axis?: [x,y,z] numbers or expressions without a unit (default +z), both \
          in the component's coordinates | origin?: a joint origin's name, on the component's part (its frame); imprints: \
@@ -40,9 +40,10 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("interface.list", "Interfaces", list)
         .noundo()
         .params("component?: id or name → {interfaces}: the design's part interfaces (of that component)"),
-    CommandSpec::new("interface.place", "Place Interface", place).icon("hole").params(
+    CommandSpec::new("interface.place", "Place Interface", place).icon("hole").at("SOLID", "ASSEMBLE").params(
         "part: occurrence id, or the name or id of a component placed once (0 or root: the design itself); interface: \
-         its name; targets: [bodies] (every imprint into these) | {imprint name: [bodies]}; name? → {feature, features}: \
+         its name; targets: [bodies] (every imprint into these) | {imprint name: [bodies]}; name?; feature?: an imprint \
+         row's id, to change that row (not its name) (its part, interface and targets) instead of adding one → {feature, features}: \
          drills each imprint into its bodies where the part's interface is, and keeps a row before the holes that makes \
          them again whenever the part moves or the values of its interface change, in that edit's undo step",
     ),
@@ -78,6 +79,8 @@ struct PlaceParams {
     targets: Value,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    feature: Option<u64>,
 }
 
 /// `solid.hole`'s parameters an imprint may not give: the interface places it.
@@ -475,6 +478,9 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
     if targets.values().all(Vec::is_empty) {
         return Err(bad(cmd, "no imprint has a target"));
     }
+    if let Some(id) = p.feature {
+        return change(s, id, ImprintRun { part, interface: iface.name.clone(), targets, ..Default::default() });
+    }
     let mut run = ImprintRun { part, interface: iface.name.clone(), targets, ..Default::default() };
     let specs = specs(s, &run).map_err(|why| bad(cmd, why))?;
     let features = drill(s, &specs, &iface.name)?;
@@ -497,6 +503,28 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
         let row = doc.features.remove(at);
         doc.features.insert(first.min(doc.features.len()), row);
     }
+    Ok(json!({"feature": id, "features": features}))
+}
+
+/// The imprint row `id` with another part, interface or targets: its holes made again where they
+/// are in the timeline, keeping the ids of those still made.
+fn change(s: &mut Session, id: u64, wanted: ImprintRun) -> Result<Value> {
+    let cmd = "interface.place";
+    let old = s.doc.feature(id).and_then(|f| f.imprint_run()).cloned().ok_or_else(|| bad(cmd, format!("feature {id} is no imprint row")))?;
+    let before = s.doc.clone();
+    let run = ImprintRun { features: old.features.clone(), made_from: old.made_from.clone(), ..wanted };
+    let outcome = (|| {
+        let specs = specs(s, &run).map_err(|why| bad(cmd, why))?;
+        if let Some(r) = s.doc_mut().imprint_run_mut(id) {
+            *r = run.clone();
+        }
+        remake(s, id, &run, specs)
+    })();
+    if let Err(e) = outcome {
+        s.doc = before;
+        return Err(e);
+    }
+    let features = s.doc.feature(id).and_then(|f| f.imprint_run()).map(|r| r.features.clone()).unwrap_or_default();
     Ok(json!({"feature": id, "features": features}))
 }
 
