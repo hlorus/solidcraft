@@ -15,6 +15,7 @@ pub mod batch_preflight;
 pub mod browser_find;
 pub mod capture;
 pub mod cmd;
+pub use cmd::interfaces::part_interfaces;
 pub mod control_auth;
 pub mod control_pending;
 pub mod cosmetic_threads;

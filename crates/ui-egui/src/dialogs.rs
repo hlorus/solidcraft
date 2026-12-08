@@ -2241,6 +2241,7 @@ impl Dialog {
             | Kind::FramePlate(_)
             | Kind::FrameTrim(_)
             | Kind::Gusset(_)
+            | Kind::PlaceInterface(_)
             | Kind::TabSlot(_) => return true,
             Kind::Part(_) | Kind::PartSize(_) | Kind::InsertDrawing(_) | Kind::InsertAirfoil(_) => return true,
             Kind::Pulley(_) => return true,

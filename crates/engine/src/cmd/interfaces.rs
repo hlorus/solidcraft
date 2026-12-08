@@ -318,6 +318,12 @@ fn interfaces_of(s: &Session, doc: &Document, comp: u64) -> std::result::Result<
     Ok(linked_source(s, comp)?.map(|src| src.interfaces.iter().filter(|i| i.component == 0).cloned().collect()).unwrap_or_default())
 }
 
+/// The interfaces a component offers to be placed: its own, or a linked design's (with the link's
+/// values); none when its linked design can't be read.
+pub fn part_interfaces(s: &Session, component: u64) -> Vec<Interface> {
+    interfaces_of(s, &s.doc, component).unwrap_or_default()
+}
+
 /// The interface `name` of the occurrence `part`, and its frame in the world: its point and its
 /// (unit) axis.
 fn resolve(s: &Session, doc: &Document, part: u64, name: &str) -> std::result::Result<(Resolved, Vec3, Vec3), String> {
@@ -386,15 +392,22 @@ fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, Strin
     Ok(out)
 }
 
-/// Where the ray from `from` along `dir` (in the world) first meets the body `target`, where its
-/// part is first placed.
+/// Where the ray from `from` along `dir` (a unit vector, in the world) first meets the body
+/// `target`, where its part is first placed; refused when no material of it lies ahead.
 fn entry(s: &Session, doc: &Document, target: &str, from: Vec3, dir: Vec3) -> std::result::Result<Vec3, String> {
     let st = s.model.state();
     let body = st.body(target).ok_or_else(|| format!("no body `{target}`"))?;
     let placed = doc.component_transform(doc.body_component(target, body.feature));
     let back = solidcraft_doc::mat_inverse(&placed).ok_or_else(|| format!("`{target}` is placed flat"))?;
     let (o, d) = (solidcraft_doc::apply_point(&back, from), solidcraft_doc::apply_vector(&back, dir));
-    let (t, _) = body.body.raycast_face(o, d).filter(|(t, _)| *t >= -1e-9).ok_or_else(|| format!("its axis misses `{target}`"))?;
+    let misses = || format!("its axis misses `{target}`: it points away from it, or past it");
+    let (t, _) = body.body.raycast_face(o, d).filter(|(t, _)| *t >= -1e-9).ok_or_else(misses)?;
+    // Material ahead: right after the start (it starts in the target), or right after the first
+    // face the ray meets (it goes in there). A ray that only leaves the target cuts nothing.
+    const AHEAD: f64 = 1e-4;
+    if !body.body.contains(o + d * AHEAD) && !body.body.contains(o + d * (t + AHEAD)) {
+        return Err(misses());
+    }
     Ok(from + dir * t)
 }
 
@@ -404,21 +417,32 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
     let active = (s.active_component, s.active_occurrence_path.clone());
     (s.active_component, s.active_occurrence_path) = (0, None);
     let made = (|| -> Result<()> {
+        // Where each hole meets its target, on the targets as they are before any of them is
+        // drilled: a hole whose axis misses its target (a part mated the wrong way round, a target
+        // beside it) would cut nothing, or a sliver where it starts, and is refused saying so.
+        let doc = s.placed_document().into_owned();
+        let mut holes = Vec::new();
         for spec in specs {
             let mut hole = spec["hole"].clone();
-            if spec["blind"].as_bool() == Some(true) {
-                let target = spec["target"].as_str().unwrap_or_default();
-                let read = |k: &str| -> Option<Vec3> {
-                    let v: Vec<f64> = serde_json::from_value(hole[k].clone()).ok()?;
-                    Some(Vec3::new(*v.first()?, *v.get(1)?, *v.get(2)?))
-                };
-                let (Some(from), Some(dir)) = (read("position"), read("direction")) else { continue };
-                let doc = s.placed_document().into_owned();
-                let p = entry(s, &doc, target, from, dir)
-                    .map_err(|why| bad("interface.place", format!("imprint `{}`: {why}", spec["imprint"].as_str().unwrap_or(""))))?;
+            let target = spec["target"].as_str().unwrap_or_default();
+            let read = |k: &str| -> Option<Vec3> {
+                let v: Vec<f64> = serde_json::from_value(hole[k].clone()).ok()?;
+                Some(Vec3::new(*v.first()?, *v.get(1)?, *v.get(2)?))
+            };
+            let (Some(from), Some(dir)) = (read("position"), read("direction")) else { continue };
+            // A through hole's position is drawn back off its start (THROUGH_RUN_IN): it is
+            // checked from the start itself.
+            let blind = spec["blind"].as_bool() == Some(true);
+            let start = if blind { from } else { from + dir * THROUGH_RUN_IN };
+            let p = entry(s, &doc, target, start, dir)
+                .map_err(|why| bad("interface.place", format!("imprint `{}`: {why}", spec["imprint"].as_str().unwrap_or(""))))?;
+            if blind {
                 hole["position"] = json!([tidy(p.x), tidy(p.y), tidy(p.z)]);
             }
-            let base = format!("{interface} {}", spec["imprint"].as_str().unwrap_or("hole"));
+            holes.push((spec["imprint"].as_str().unwrap_or("hole").to_owned(), hole));
+        }
+        for (imprint, mut hole) in holes {
+            let base = format!("{interface} {imprint}");
             let free = (1..).map(|k| if k == 1 { base.clone() } else { format!("{base} {k}") }).find(|n| s.doc.find_feature(n).is_none());
             hole["name"] = json!(free);
             s.execute("solid.hole", &hole)?;

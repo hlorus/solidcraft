@@ -8479,6 +8479,7 @@
   "ui.inspect": "Inspect",
   "ui.instances": "Instances",
   "ui.interface.define_title": "DEFINE INTERFACE",
+  "ui.interface.frame_from": "Frame From",
   "ui.interface.into": "Drill Into",
   "ui.interface.part": "Part",
   "ui.interface.place_title": "PLACE INTERFACE",

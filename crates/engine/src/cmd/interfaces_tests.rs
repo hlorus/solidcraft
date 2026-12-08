@@ -122,6 +122,24 @@ fn a_row_given_other_targets_changes_where_it_is_and_keeps_its_holes_ids() {
 }
 
 #[test]
+fn an_imprint_whose_axis_misses_its_target_is_refused_saying_so() {
+    let mut s = Session::default();
+    plate_and_wheel(&mut s);
+    // Along the axis instead of against it: up, away from the plate below the part.
+    run(
+        &mut s,
+        "interface.define",
+        json!({"name": "Upside down", "component": "Wheel", "imprints": [
+            {"name": "Pivot hole", "hole": {"diameter": "0.5 mm", "type": "simple"}}
+        ]}),
+    );
+    let err = s.execute("interface.place", &json!({"part": "Wheel", "interface": "Upside down", "targets": ["Plate"]})).unwrap_err();
+    assert!(err.to_string().contains("misses `Plate`"), "{err}");
+    near(volume(&s, "Plate"), 800.0);
+    assert_eq!(s.doc.imprint_features().count(), 0);
+}
+
+#[test]
 fn deleting_the_row_deletes_its_holes() {
     let mut s = Session::default();
     plate_and_wheel(&mut s);

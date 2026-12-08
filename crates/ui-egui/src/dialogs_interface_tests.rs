@@ -51,6 +51,12 @@ fn an_interface_is_defined_placed_and_its_row_changed_through_the_forms() {
     );
     assert_eq!(form.imprints[0].diameter, "0.5 mm");
 
+    // A frame taken from a corner of the part, in its own coordinates (it isn't moved: the same).
+    let corner = super::frame_of(&app, wheel, &Sel::Vertex { body: String::new(), point: cad_values::Vec3::new(2.0, 2.0, 1.5) });
+    assert_eq!(corner.map(|(at, axis)| ([at.x, at.y, at.z], axis.is_none())), Some(([2.0, 2.0, 1.5], true)));
+    assert_eq!(super::mm(1.5), "1.5 mm");
+    assert_eq!(super::placeable(&app, component), ["Pivot"], "what Place Interface offers");
+
     // Place it against the plate.
     app.dialog = None;
     app.start("interface.place");

@@ -7,9 +7,10 @@ use crate::dialogs::tool_body::ToolBody;
 use crate::{
     SolveApp,
     dialogs::Kind,
-    selection::{BODIES, OCCURRENCES, SelInput},
+    selection::{BODIES, EDGES, FACES, OCCURRENCES, SelInput, VERTICES},
     tool_form::{Accessory, Field},
 };
+use cad_values::Vec3;
 use serde_json::{Map, Value, json};
 use solidcraft_engine::{
     Sel,
@@ -38,6 +39,8 @@ pub struct Define {
     pub imprints: Vec<Row>,
     /// The component and name of the interface last read into the form.
     loaded: Option<(u64, String)>,
+    /// The pick the frame was last taken from.
+    frame_from: Option<Sel>,
     next: u32,
 }
 
@@ -81,6 +84,7 @@ impl Default for Define {
             origin: None,
             imprints: vec![Row::new(0, "Hole")],
             loaded: None,
+            frame_from: None,
             next: 1,
         }
     }
@@ -92,7 +96,10 @@ pub fn start(_: &SolveApp, id: &str) -> Option<(Kind, Vec<SelInput>)> {
             Kind::PlaceInterface(Place::default()),
             vec![SelInput::new("ui.interface.part", OCCURRENCES, false), SelInput::new("ui.interface.into", BODIES, true)],
         )),
-        "interface.define" => Some((Kind::DefineInterface(Define::default()), vec![SelInput::new("ui.interface.part", OCCURRENCES, false)])),
+        "interface.define" => Some((
+            Kind::DefineInterface(Define::default()),
+            vec![SelInput::new("ui.interface.part", OCCURRENCES, false), SelInput::new("ui.interface.frame_from", EDGES | FACES | VERTICES, false)],
+        )),
         _ => None,
     }
 }
@@ -109,6 +116,29 @@ fn interfaces(app: &SolveApp, component: u64) -> Vec<&Interface> {
     app.session.doc.interfaces.iter().filter(|i| i.component == component).collect()
 }
 
+/// The interfaces a part can be placed with: its own, or its linked design's.
+fn placeable(app: &SolveApp, component: u64) -> Vec<String> {
+    solidcraft_engine::part_interfaces(&app.session, component).into_iter().map(|i| i.name).collect()
+}
+
+/// A length in millimetres as the form shows it.
+fn mm(v: f64) -> String {
+    let v = (v * 1e6).round() / 1e6;
+    format!("{} mm", if v == 0.0 { 0.0 } else { v })
+}
+
+/// The frame a pick gives, in the part's own coordinates: a round edge or a cylinder, cone or
+/// torus face its centre and axis, a vertex its point.
+fn frame_of(app: &SolveApp, occurrence: u64, pick: &Sel) -> Option<(Vec3, Option<Vec3>)> {
+    let (at, axis) = match pick {
+        Sel::Vertex { point, .. } => (*point, None),
+        other => crate::dialogs::round_axis(&app.session, other).map(|(o, d)| (o, Some(d)))?,
+    };
+    let doc = &app.session.doc;
+    let back = solidcraft_engine::doc::mat_inverse(&solidcraft_engine::doc::joints::occurrence_world(doc, occurrence))?;
+    Some((solidcraft_engine::doc::apply_point(&back, at), axis.map(|d| solidcraft_engine::doc::apply_vector(&back, d))))
+}
+
 fn bodies(inputs: &[SelInput]) -> Vec<String> {
     let mut names: Vec<String> =
         crate::selection::items(inputs, 1).iter().filter_map(|s| if let Sel::Body { name } = s { Some(name.clone()) } else { None }).collect();
@@ -122,7 +152,8 @@ pub fn place_rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Place, input
         host.show([Field::status("interface_pick_part", "Pick the part to place: a body of it, or its Browser row.")]);
         return false;
     };
-    let names: Vec<&str> = interfaces(app, component).iter().map(|i| i.name.as_str()).collect();
+    let names = placeable(app, component);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
     if names.is_empty() {
         host.show([Field::warning("interface_none", "This part has no interface: define one on it first.")]);
         return false;
@@ -200,7 +231,7 @@ fn load(k: &mut Define, iface: &Interface) {
 }
 
 pub fn define_rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Define, inputs: &[SelInput]) -> bool {
-    let Some((_, component)) = part(app, inputs) else {
+    let Some((occurrence, component)) = part(app, inputs) else {
         host.show([Field::status("interface_pick_part", "Pick the part the interface belongs to: a body of it, or its Browser row.")]);
         return false;
     };
@@ -217,6 +248,26 @@ pub fn define_rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Define, inp
             load(k, iface);
         }
         k.loaded = Some(wanted);
+    }
+    // A new pick for the frame: its point, and its axis when it has one, in the part's coordinates.
+    if let [pick] = crate::selection::items(inputs, 1)
+        && k.frame_from.as_ref() != Some(pick)
+    {
+        if let Some((at, axis)) = frame_of(app, occurrence, pick) {
+            k.at = [mm(at.x), mm(at.y), mm(at.z)];
+            k.origin = None;
+            if let Some(d) = axis {
+                let unit = |x: &str| x.parse::<f64>().unwrap_or(0.0);
+                match AXES.iter().position(|(_, a)| (unit(a[0]) * d.x + unit(a[1]) * d.y + unit(a[2]) * d.z) > 1.0 - 1e-9) {
+                    Some(i) => (k.axis, k.custom_axis) = (i, None),
+                    None => {
+                        let tidy = |v: f64| format!("{}", (v * 1e9).round() / 1e9);
+                        (k.axis, k.custom_axis) = (AXES.len(), Some([tidy(d.x), tidy(d.y), tidy(d.z)]));
+                    }
+                }
+            }
+        }
+        k.frame_from = Some(pick.clone());
     }
     let mut enter = host.show([Field::text("interface_name", "Name", &mut k.name, "Pivot")]);
     if !existing.is_empty() {
