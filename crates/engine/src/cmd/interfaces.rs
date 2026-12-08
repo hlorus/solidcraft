@@ -32,7 +32,8 @@ pub static COMMANDS: &[CommandSpec] = &[
          length expressions (default the origin), axis?: [x,y,z] numbers or expressions without a unit (default +z), both \
          in the component's coordinates | origin?: a joint origin's name, on the component's part (its frame); imprints: \
          [{name, kind?: hole|seat|sink|keepout (default hole), start?: length along the axis from the point where it \
-         starts (default 0), against?: bool (goes against the axis), hole: solid.hole's parameters without position, \
+         starts (default 0), end?: length along the axis where it ends (then it cuts exactly from start to end, \
+         no depth), against?: bool (goes against the axis), hole: solid.hole's parameters without position, \
          direction and targets: diameter | thread | clearance (fit?), head?, type?, cb_diameter?, cb_depth?, \
          cs_diameter?, cs_angle?, depth? (default through), …; strings may be expressions of the design's parameters}]; \
          delete?: bool → {interface}: keeps the interface on the component, replacing the one of that name",
@@ -166,11 +167,16 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
         if !sized || (i.kind == ImprintKind::Keepout && !i.hole.contains_key("diameter")) {
             return Err(bad(cmd, format!("imprint `{}` needs a diameter, a thread or a clearance (a keep-out: a diameter)", i.name)));
         }
-        if i.kind == ImprintKind::Keepout && !i.hole.contains_key("depth") {
-            return Err(bad(cmd, format!("keep-out `{}` needs a depth (how long its room is)", i.name)));
+        if i.kind == ImprintKind::Keepout && !i.hole.contains_key("depth") && i.end.is_none() {
+            return Err(bad(cmd, format!("keep-out `{}` needs a depth or an end (how long its room is)", i.name)));
         }
-        if let Some(e) = &i.start {
-            s.doc.eval(e, Kind::Length).map_err(|why| bad(cmd, format!("imprint `{}`: `start`: {why}", i.name)))?;
+        if i.end.is_some() && ["depth", "to"].iter().any(|k| i.hole.contains_key(*k)) {
+            return Err(bad(cmd, format!("imprint `{}`: an end gives its length: leave out `depth`", i.name)));
+        }
+        for (what, e) in [("start", &i.start), ("end", &i.end)] {
+            if let Some(e) = e {
+                s.doc.eval(e, Kind::Length).map_err(|why| bad(cmd, format!("imprint `{}`: `{what}`: {why}", i.name)))?;
+            }
         }
     }
     let interface = Interface { name: name.clone(), component: comp, at, axis, origin: p.origin, imprints: p.imprints };
@@ -232,7 +238,8 @@ struct Resolved {
     name: String,
     at: Vec3,
     axis: Vec3,
-    imprints: Vec<(Imprint, f64)>,
+    /// Each imprint, where it starts along the axis and where it ends when it gives an end.
+    imprints: Vec<(Imprint, f64, Option<f64>)>,
 }
 
 /// `solid.hole`'s parameters that are lengths, and angles: what a linked part's values come to.
@@ -268,7 +275,11 @@ fn resolve_in(doc: &Document, iface: &Interface, numbers: bool) -> std::result::
                 }
             }
         }
-        imprints.push((imprint, start));
+        let end = match &imprint.end {
+            Some(e) => Some(doc.eval(e, Kind::Length).map_err(|why| format!("imprint `{}`: `end`: {why}", imprint.name))?),
+            None => None,
+        };
+        imprints.push((imprint, start, end));
     }
     Ok(Resolved { name: iface.name.clone(), at, axis, imprints })
 }
@@ -360,15 +371,34 @@ fn tidy(v: f64) -> f64 {
 
 /// How far back from its start a through hole starts drilling, off any face it starts on.
 const THROUGH_RUN_IN: f64 = 0.01;
+/// The same for an imprint from its start to its end: as little as keeps it off a face.
+const SPAN_RUN_IN: f64 = 1e-4;
 
 /// What a row's holes would be made with now: per imprint and target, `solid.hole`'s parameters.
 fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, String> {
     let doc = s.placed_document();
     let (iface, at, axis) = resolve(s, &doc, run.part, &run.interface)?;
     let mut out = Vec::new();
-    for (imprint, start) in iface.imprints.iter().filter(|(i, _)| i.kind != ImprintKind::Keepout) {
+    for (imprint, start, end) in iface.imprints.iter().filter(|(i, ..)| i.kind != ImprintKind::Keepout) {
         let Some(targets) = run.targets.get(&imprint.name) else { continue };
         let start = *start;
+        // From its start to its end: drilled from just before the start (off any face there) the
+        // whole way, cutting what of its targets lies between.
+        if let Some(end) = *end {
+            let dir = if end >= start { axis } else { -axis };
+            let length = (end - start).abs();
+            let p = at + axis * start - dir * SPAN_RUN_IN;
+            for target in targets {
+                let mut hole = imprint.hole.clone();
+                hole.insert("position".into(), json!([tidy(p.x), tidy(p.y), tidy(p.z)]));
+                hole.insert("direction".into(), json!([tidy(dir.x), tidy(dir.y), tidy(dir.z)]));
+                hole.insert("depth".into(), json!(format!("{} mm", tidy(length + SPAN_RUN_IN))));
+                hole.insert("from_position".into(), json!(true));
+                hole.insert("targets".into(), json!([target]));
+                out.push(json!({"imprint": imprint.name, "target": target, "blind": false, "span": tidy(length), "hole": hole}));
+            }
+            continue;
+        }
         let dir = if imprint.against { -axis } else { axis };
         let through = !imprint.hole.contains_key("depth") && !imprint.hole.contains_key("to");
         // A through hole drills from just before its start, wherever that is; a blind one starts
@@ -433,9 +463,20 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
             // A through hole's position is drawn back off its start (THROUGH_RUN_IN): it is
             // checked from the start itself.
             let blind = spec["blind"].as_bool() == Some(true);
-            let start = if blind { from } else { from + dir * THROUGH_RUN_IN };
-            let p = entry(s, &doc, target, start, dir)
-                .map_err(|why| bad("interface.place", format!("imprint `{}`: {why}", spec["imprint"].as_str().unwrap_or(""))))?;
+            let span = spec["span"].as_f64();
+            let start = match span {
+                Some(_) => from + dir * SPAN_RUN_IN,
+                None if blind => from,
+                None => from + dir * THROUGH_RUN_IN,
+            };
+            let imprint = spec["imprint"].as_str().unwrap_or("");
+            let p = entry(s, &doc, target, start, dir).map_err(|why| bad("interface.place", format!("imprint `{imprint}`: {why}")))?;
+            // One from its start to its end meets its target before its end.
+            if let Some(length) = span
+                && p.dist(start) > length + 1e-9
+            {
+                return Err(bad("interface.place", format!("imprint `{imprint}`: `{target}` is not between its start and its end")));
+            }
             if blind {
                 hole["position"] = json!([tidy(p.x), tidy(p.y), tidy(p.z)]);
             }
@@ -460,7 +501,7 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
     let part = part_occurrence(&s.doc, &p.part, cmd)?;
     let comp = component_of(&s.doc, part).ok_or_else(|| bad(cmd, "no such part"))?;
     let iface = resolve(s, &s.placed_document(), part, &p.interface).map_err(|why| bad(cmd, why))?.0;
-    let cut: Vec<&Imprint> = iface.imprints.iter().map(|(i, _)| i).filter(|i| i.kind != ImprintKind::Keepout).collect();
+    let cut: Vec<&Imprint> = iface.imprints.iter().map(|(i, ..)| i).filter(|i| i.kind != ImprintKind::Keepout).collect();
     let bodies = |v: &Value| -> Result<Vec<String>> {
         let names: Vec<String> = serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "targets are body names"))?;
         let st = s.model.state();
@@ -645,11 +686,16 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
             let (r, at, axis) = resolve(s, &doc, occ, &iface.name).map_err(|why| bad(cmd, why))?;
-            for (imprint, start) in r.imprints.iter().filter(|(i, _)| i.kind == ImprintKind::Keepout) {
+            for (imprint, start, end) in r.imprints.iter().filter(|(i, ..)| i.kind == ImprintKind::Keepout) {
                 let at_what = |what: &str| format!("keep-out `{}`: {what}", imprint.name);
                 let d = length(&doc, imprint.hole.get("diameter"), "diameter").map_err(|why| bad(cmd, at_what(&why)))?;
-                let h = length(&doc, imprint.hole.get("depth"), "depth").map_err(|why| bad(cmd, at_what(&why)))?;
-                let dir = if imprint.against { -axis } else { axis };
+                let (dir, h) = match end {
+                    Some(end) => (if *end >= *start { axis } else { -axis }, (end - start).abs()),
+                    None => (
+                        if imprint.against { -axis } else { axis },
+                        length(&doc, imprint.hole.get("depth"), "depth").map_err(|why| bad(cmd, at_what(&why)))?,
+                    ),
+                };
                 let room = solidcraft_kernel::cylinder(at + axis * *start, dir, d / 2.0, h).map_err(|e| bad(cmd, at_what(&e.to_string())))?;
                 for b in st.bodies.iter() {
                     let owner = doc.body_component(&b.name, b.feature);

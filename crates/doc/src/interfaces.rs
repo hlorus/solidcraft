@@ -71,6 +71,11 @@ pub struct Imprint {
     /// Where it starts along the axis from the frame's point: a length expression (default 0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
+    /// Where it ends along the axis from the frame's point (a length expression): it then cuts
+    /// exactly from its start to here, whatever faces its targets have there, which way `against`
+    /// says or not. A seat under a head, a pin's hole, a wheel's room: where the part is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<String>,
     /// Goes against the axis instead of along it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub against: bool,

@@ -140,6 +140,46 @@ fn an_imprint_whose_axis_misses_its_target_is_refused_saying_so() {
 }
 
 #[test]
+fn an_imprint_with_an_end_cuts_from_its_start_to_its_end_wherever_the_part_is() {
+    let mut s = Session::default();
+    let wheel = plate_and_wheel(&mut s);
+    // A seat from 1 mm above the frame down to 0.5 mm below it: in the plate (top at z = 0), the
+    // half millimetre under the frame, whatever lies above.
+    run(
+        &mut s,
+        "interface.define",
+        json!({"name": "Seat", "component": "Wheel", "imprints": [
+            {"name": "Seat", "kind": "seat", "start": "1 mm", "end": "-0.5 mm", "hole": {"diameter": "3 mm", "type": "simple"}},
+            {"name": "Room", "kind": "keepout", "start": "0 mm", "end": "2 mm", "hole": {"diameter": "6 mm"}}
+        ]}),
+    );
+    run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Seat", "targets": ["Plate"]}));
+    let pi = std::f64::consts::PI;
+    near(volume(&s, "Plate"), 800.0 - pi * 1.5f64.powi(2) * 0.5);
+    // Lowered by 0.3 mm the seat goes 0.3 mm deeper: its end follows the part.
+    run(&mut s, "occurrence.ground", json!({"occurrence": wheel, "grounded": false}));
+    run(&mut s, "occurrence.move", json!({"occurrence": wheel, "translate": [0, 0, -0.3]}));
+    near(volume(&s, "Plate"), 800.0 - pi * 1.5f64.powi(2) * 0.8);
+    // An end together with a depth is refused; a span that never reaches its target is too.
+    let err = s
+        .execute(
+            "interface.define",
+            &json!({"name": "Both", "component": "Wheel", "imprints": [
+            {"name": "X", "end": "1 mm", "hole": {"diameter": "1 mm", "depth": "1 mm"}}]}),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("leave out `depth`"), "{err}");
+    run(
+        &mut s,
+        "interface.define",
+        json!({"name": "Above", "component": "Wheel", "imprints": [
+            {"name": "Air", "start": "1 mm", "end": "2 mm", "hole": {"diameter": "1 mm", "type": "simple"}}]}),
+    );
+    let err = s.execute("interface.place", &json!({"part": "Wheel", "interface": "Above", "targets": ["Plate"]})).unwrap_err();
+    assert!(err.to_string().contains("misses `Plate`") || err.to_string().contains("not between"), "{err}");
+}
+
+#[test]
 fn deleting_the_row_deletes_its_holes() {
     let mut s = Session::default();
     plate_and_wheel(&mut s);

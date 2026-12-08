@@ -53,6 +53,8 @@ pub struct Row {
     pub diameter: String,
     pub depth: String,
     pub start: String,
+    /// Where it ends: then it cuts from its start to here, and has no depth.
+    pub end: String,
     pub against: bool,
     rest: Map<String, Value>,
 }
@@ -70,7 +72,17 @@ const AXES: [(&str, [&str; 3]); 6] = [
 
 impl Row {
     fn new(key: u32, name: &str) -> Row {
-        Row { key, name: name.into(), kind: 0, diameter: "1 mm".into(), depth: String::new(), start: "0 mm".into(), against: true, rest: Map::new() }
+        Row {
+            key,
+            name: name.into(),
+            kind: 0,
+            diameter: "1 mm".into(),
+            depth: String::new(),
+            start: "0 mm".into(),
+            end: String::new(),
+            against: true,
+            rest: Map::new(),
+        }
     }
 }
 
@@ -222,6 +234,7 @@ fn load(k: &mut Define, iface: &Interface) {
                 diameter,
                 depth,
                 start: imprint.start.clone().unwrap_or_else(|| "0 mm".into()),
+                end: imprint.end.clone().unwrap_or_default(),
                 against: imprint.against,
                 rest,
             }
@@ -304,15 +317,15 @@ pub fn define_rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Define, inp
 
     let kinds: Vec<&str> = KINDS.iter().map(|(_, label)| *label).collect();
     let titles: Vec<String> = k.imprints.iter().map(|r| if r.name.trim().is_empty() { "Imprint".into() } else { r.name.clone() }).collect();
-    let ids: Vec<[String; 7]> = k
+    let ids: Vec<[String; 8]> = k
         .imprints
         .iter()
-        .map(|r| ["heading", "name", "kind", "diameter", "depth", "start", "against"].map(|role| format!("imprint_{}_{role}", r.key)))
+        .map(|r| ["heading", "name", "kind", "diameter", "depth", "start", "end", "against"].map(|role| format!("imprint_{}_{role}", r.key)))
         .collect();
     let count = k.imprints.len();
     let mut removed = vec![false; count];
     let mut fields = Vec::new();
-    for (((row, [heading, name, kind, diameter, depth, start, against]), title), remove) in
+    for (((row, [heading, name, kind, diameter, depth, start, end, against]), title), remove) in
         k.imprints.iter_mut().zip(&ids).zip(&titles).zip(&mut removed)
     {
         fields.extend([
@@ -322,6 +335,7 @@ pub fn define_rows(app: &SolveApp, host: &mut impl ToolBody, k: &mut Define, inp
             Field::expr(diameter, "Diameter", &mut row.diameter, ""),
             Field::expr(depth, "Depth", &mut row.depth, "through"),
             Field::expr(start, "Start", &mut row.start, ""),
+            Field::expr(end, "End", &mut row.end, "none: from its depth"),
             Field::toggle(against, "Against the axis", &mut row.against),
         ]);
     }
@@ -354,8 +368,10 @@ pub fn define_commands(app: &SolveApp, k: &Define, inputs: &[SelInput]) -> Resul
         .map(|r| {
             let kind = KINDS.get(r.kind).map_or(ImprintKind::Hole, |(kind, _)| *kind);
             let mut hole = r.rest.clone();
+            let end = Some(r.end.trim().to_owned()).filter(|e| !e.is_empty());
             for (key, value) in [("diameter", &r.diameter), ("depth", &r.depth)] {
-                if !value.trim().is_empty() {
+                // An end gives its length: a depth would be refused.
+                if !value.trim().is_empty() && !(key == "depth" && end.is_some()) {
                     hole.insert(key.into(), json!(value.trim()));
                 }
             }
@@ -366,6 +382,7 @@ pub fn define_commands(app: &SolveApp, k: &Define, inputs: &[SelInput]) -> Resul
                 name: r.name.trim().to_owned(),
                 kind,
                 start: Some(r.start.trim().to_owned()).filter(|s| !s.is_empty()),
+                end,
                 against: r.against,
                 hole,
             };
