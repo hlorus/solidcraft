@@ -14,9 +14,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cad_values::Vec3;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use cad_values::Vec3;
 use solidcraft_doc::expr::Kind;
 use solidcraft_doc::joints::JointOrigin;
 use solidcraft_doc::{Document, FeatureKind, Imprint, ImprintKind, ImprintRun, Interface};
