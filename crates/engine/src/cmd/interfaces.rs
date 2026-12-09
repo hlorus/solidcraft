@@ -460,6 +460,14 @@ fn entry(s: &Session, doc: &Document, target: &str, from: Vec3, dir: Vec3) -> st
     Ok(from + dir * t)
 }
 
+/// Whether `p` (in the design's frame) is inside `target`'s material, not on its faces.
+fn inside(s: &Session, doc: &Document, target: &str, p: Vec3) -> bool {
+    let st = s.model.state();
+    let Some(body) = st.body(target) else { return false };
+    let placed = doc.component_transform(doc.body_component(target, body.feature));
+    solidcraft_doc::mat_inverse(&placed).is_some_and(|back| body.body.contains(solidcraft_doc::apply_point(&back, p)))
+}
+
 /// Drill `specs` at the marker, in the design's frame; returns the holes, in timeline order.
 fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> {
     let before: BTreeSet<u64> = s.doc.features.iter().map(|f| f.id).collect();
@@ -509,6 +517,14 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
             }
             if blind {
                 hole["position"] = json!([tidy(p.x), tidy(p.y), tidy(p.z)]);
+            }
+            // The run-in keeps a span off a face it starts on; one that starts inside its target
+            // is drilled from its start, so it cuts no deeper there than it says.
+            if let Some(length) = span
+                && inside(s, &doc, target, start)
+            {
+                hole["position"] = json!([tidy(start.x), tidy(start.y), tidy(start.z)]);
+                hole["depth"] = json!(format!("{} mm", tidy(length)));
             }
             holes.push((spec["imprint"].as_str().unwrap_or("hole").to_owned(), hole));
         }
