@@ -283,7 +283,7 @@ These calls never open a dialog, and neither review nor installation runs plugin
 A zip holds one plugin, with `plugin.json` and its component at the top or inside one top-level folder.
 The existing `solidcraft_io::safe_zip` reader refuses absolute paths, `..`, symlinks and device entries.
 The installer limits the archive to 256 entries, each file to 16 MiB (an importer component may be up to 64 MiB), and input and unpacked content to
-64 MiB. The manifest has a separate 64 KiB cap. Panel layout files have their own limits:
+64 MiB. The manifest has a separate 128 KiB cap. Panel layout files have their own limits:
 256 KiB per file and 1 MiB across distinct layout files in one plugin. Before publication, the host checks
 `min_host_version`, then parses and validates the manifest. It refuses unknown or incompatible
 required capabilities; unsupported optional capabilities are left ungranted. It unpacks into a
@@ -731,6 +731,43 @@ The manifest is refused when a heading is not text or is longer than 80 characte
 `x-solidcraft-sections` is anything but `"collapsible"`, when `x-solidcraft-unit-from` is not on a
 number field naming another field that is a string choice, or when a help link is not an https URL with a domain name.
 
+### List fields
+
+An array of objects (`items` with `properties`) is a list the person edits in the dialog: a box per
+item, folded until opened, each holding that item's fields. A box's bin removes the item, its header
+drags it to another place in the list, and Move up and Move down inside an open box do the same
+from the keyboard. Add comes after the last box; a box added there opens. The plugin receives the
+items in the order the person left them.
+
+```json
+"sections": {"type": "array", "title": "Sections", "minItems": 1, "maxItems": 12,
+  "x-solidcraft-item-kind": "kind", "x-solidcraft-item-title": "{kind} {length}",
+  "items": {"type": "object", "required": ["kind"], "properties": {
+    "kind": {"type": "string", "default": "shaft", "oneOf": [
+      {"const": "shaft", "title": "Shaft"}, {"const": "pivot", "title": "Pivot"}]},
+    "length": {"type": "number", "title": "Length", "default": 1, "minimum": 0.01, "unit": "mm"},
+    "tip": {"type": "string", "title": "End", "enum": ["rounded", "flat"], "default": "rounded",
+            "x-solidcraft-visible-when": {"field": "kind", "eq": "pivot"}}
+  }},
+  "default": [{"kind": "pivot", "length": 0.5}, {"kind": "shaft"}, {"kind": "pivot", "length": 0.5}]}
+```
+
+- Each item is a form of its own: number, whole number, checkbox, dropdown and text fields, with
+  their defaults, limits, conditions and conditional defaults. A condition inside `items` names a
+  field of the same item. Picks and lists inside an item are not drawn.
+- `default` gives the items the dialog starts with; without it the list starts with `minItems` new
+  items. `minItems` and `maxItems` are the counts Run checks: the bin hides at `minItems` and Add
+  turns off at `maxItems`.
+- `x-solidcraft-item-kind` names a string choice of the items. Add is then a dropdown of its values,
+  and the new item starts as the kind chosen there, with that kind's conditional defaults.
+- `x-solidcraft-item-title` is each box's title after its number, with `{key}` replaced by that
+  field's shown value: a choice's title, a number with its unit. A hidden field shows nothing.
+  Without it, a box shows the item's kind, or only its number.
+- A problem in an item is said with the list's title and the item's number ("Sections 2: Length").
+
+The manifest is refused when `x-solidcraft-item-title` is not text of at most 200 characters or is
+not on a list, or when `x-solidcraft-item-kind` does not name a string choice of the list's items.
+
 ### Font fields
 
 Mark a string property with `"x-solidcraft-font": true` to offer installed font families in the
@@ -896,7 +933,7 @@ with its own `default` or `description`:
 
 The app inlines every `$ref` once, when it loads the manifest, so dialogs, tools, conditions and
 input checks see the full field. Only these local names are followed. An unknown name, a definition
-that refers back to itself, or nesting too deep to expand refuses the manifest. The 64 KiB cap
+that refers back to itself, or nesting too deep to expand refuses the manifest. The 128 KiB cap
 applies to `plugin.json` as written.
 
 ### Conditional fields, choices and defaults
@@ -1499,7 +1536,7 @@ no `.` or `..` components, no links, at most 128 characters, ending in `.json`.
 The host reads and validates files when it loads the manifest, before install review,
 dialogs or the runtime `describe` comparison. Missing, unreadable, oversized or invalid
 files refuse the manifest with a message naming the file. Each file is at most 256 KiB;
-all distinct layout files together are at most 1 MiB, separate from plugin.json's 64 KiB cap.
+all distinct layout files together are at most 1 MiB, separate from plugin.json's 128 KiB cap.
 
 Panels are transient view state, cleared when a design closes or the plugin is disabled.
 The host remembers placement by plugin id, panel id and dock zones. Code and data updates keep

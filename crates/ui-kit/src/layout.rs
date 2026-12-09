@@ -668,6 +668,40 @@ pub fn card_section_with_trailing<R>(
     hover: impl FnOnce(bool),
     add: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
+    card(ui, id, title, default_open, (summary_icon, delete), hover, false, add).inner
+}
+
+/// A card of a list the person can reorder: [`card_section_with_trailing`] whose header also
+/// drags. The header's response says when a drag starts and ends; the caller moves the item.
+pub fn list_card<R>(
+    ui: &mut Ui,
+    id: impl egui::AsIdSalt,
+    title: &str,
+    default_open: bool,
+    delete: Option<CardDelete<'_>>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> ListCard<R> {
+    card(ui, id, title, default_open, (None, delete), |_| {}, true, add)
+}
+
+/// What a [`list_card`] drew: its contents' result while open, its header, and the whole card.
+pub struct ListCard<R> {
+    pub inner: Option<R>,
+    pub header: Response,
+    pub rect: egui::Rect,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn card<R>(
+    ui: &mut Ui,
+    id: impl egui::AsIdSalt,
+    title: &str,
+    default_open: bool,
+    (summary_icon, delete): (Option<&str>, Option<CardDelete<'_>>),
+    hover: impl FnOnce(bool),
+    drags: bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> ListCard<R> {
     let tokens = Tokens::get();
     let id = ui.make_persistent_id(id);
     let mut open = ui.ctx().data_mut(|data| data.get_persisted::<bool>(id)).unwrap_or(default_open);
@@ -690,7 +724,12 @@ pub fn card_section_with_trailing<R>(
                     heading_rect.max.x = action_rect.left();
                 }
             }
-            let header = ui.interact(heading_rect, id.with("header"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let sense = if drags { egui::Sense::click_and_drag() } else { egui::Sense::click() };
+            let header = ui.interact(heading_rect, id.with("header"), sense).on_hover_cursor(if drags {
+                egui::CursorIcon::Grab
+            } else {
+                egui::CursorIcon::PointingHand
+            });
             if header.clicked() {
                 open = !open;
                 header.request_focus();
@@ -734,10 +773,11 @@ pub fn card_section_with_trailing<R>(
             ui.ctx().accesskit_node_builder(header.id, |node| node.set_expanded(open));
             solidcraft_ui_registry::publish_target(&format!("dialog:card_header:{title}"), heading_rect);
             hover(ui.rect_contains_pointer(rect));
-            open.then(|| add(ui))
+            (open.then(|| add(ui)), header)
         });
     solidcraft_ui_registry::publish_rect(&format!("dialog:card:{title}"), card.response.rect);
-    card.inner
+    let (inner, header) = card.inner;
+    ListCard { inner, header, rect: card.response.rect }
 }
 
 /// Section with a renderer/method tag. Shares disclosure, typography and badge tokens with section_count.
@@ -1007,6 +1047,66 @@ pub fn list_row_inked(ui: &mut Ui, key: &str, text: &str, ink: egui::Color32) ->
     solidcraft_ui_registry::publish_rect(&format!("dialog:list:{key}"), rect);
     solidcraft_ui_registry::publish_handle(&format!("dialog:list:{key}:remove"), remove.center());
     response.union(row)
+}
+
+/// [`list_row_inked`] for an item with its own turn about itself, `turn` degrees: before the remove action, an
+/// angle box (in `accent` when the turn is not 0) and a button that turns it another 90°. Returns the remove action's
+/// Response and the turn when the box or the button changed it. Every row's box is named Turn, so its angle target is
+/// shared; scripts reach a row's box by `dialog:list:{key}:turn_box` and its button by `dialog:list:{key}:turn`.
+/// Tokens: `control_height, space_4, space_8, font_label, accent; icon-button tokens`.
+pub fn list_row_turned(ui: &mut Ui, key: &str, text: &str, ink: egui::Color32, turn: f64) -> (Response, Option<f64>) {
+    let t = Tokens::get();
+    let h = row_height();
+    let (rect, row) = ui.allocate_exact_size(vec2(dimension(ui.available_width()), h), egui::Sense::hover());
+    let remove = egui::Rect::from_min_max(egui::pos2((rect.right() - h).max(rect.left()), rect.top()), rect.max);
+    let spin = egui::Rect::from_min_max(egui::pos2((remove.left() - h).max(rect.left()), rect.top()), egui::pos2(remove.left(), rect.bottom()));
+    let box_left = (spin.left() - t.space_4 - t.control_height * 2.5).max(rect.left());
+    let field = egui::Rect::from_min_max(egui::pos2(box_left, rect.top()), egui::pos2((spin.left() - t.space_4).max(box_left), rect.bottom()));
+    let label = egui::Rect::from_min_max(rect.min, egui::pos2((field.left() - t.space_8).max(rect.left()), rect.bottom()));
+    let elided = crate::text::paint_text_elided(ui, label, text, egui::FontId::proportional(t.font_label), ink, false);
+    let row = if elided { row.backing_on_hover_text(text) } else { row };
+    let mut value = turn;
+    let typed = ui
+        .push_id((key, "turn"), |ui| {
+            let mut boxed = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            if turn != 0.0 {
+                boxed.visuals_mut().override_text_color = Some(t.accent);
+            }
+            named_control(&mut boxed, "Turn", |ui| super::angle_field(ui, &mut value)).changed()
+        })
+        .inner;
+    let more = ui.push_id((key, "turn_more"), |ui| quarter_turn_button_at(ui, spin, "Turn another 90°")).inner;
+    let response = ui.push_id(key, |ui| super::icon_button_at(ui, remove, "close", "Remove")).inner;
+    solidcraft_ui_registry::publish_rect(&format!("dialog:list:{key}"), rect);
+    solidcraft_ui_registry::publish_handle(&format!("dialog:list:{key}:remove"), remove.center());
+    solidcraft_ui_registry::publish_handle(&format!("dialog:list:{key}:turn"), spin.center());
+    solidcraft_ui_registry::publish_handle(&format!("dialog:list:{key}:turn_box"), field.center());
+    let turned = if more.clicked() { Some((value + 90.0).rem_euclid(360.0)) } else { (typed && value.is_finite()).then_some(value) };
+    (response.union(row), turned)
+}
+
+/// A button showing a clockwise quarter-turn arrow (↻), painted: no icon master stands for turning an item a quarter
+/// turn (the `spin` master is View's Continuous Orbit). Tokens: `hover, control_radius, form_icon_inset, space_2,
+/// form_ink, form_dim`.
+fn quarter_turn_button_at(ui: &mut Ui, rect: egui::Rect, label: &str) -> Response {
+    let t = Tokens::get();
+    let response = ui.interact(rect, ui.scope_id().with("quarter_turn"), egui::Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, t.control_radius, t.hover);
+    }
+    let ink = if response.hovered() || response.has_focus() { t.form_ink } else { t.form_dim };
+    let glyph = rect.shrink(t.form_icon_inset);
+    let (c, r) = (glyph.center(), glyph.width().min(glyph.height()) * 0.36);
+    // Clockwise on screen (y down) from upper right round to upper left, the arrow's head at its end.
+    let (from, to) = (-50f32.to_radians(), 245f32.to_radians());
+    let at = |a: f32| c + egui::vec2(a.cos(), a.sin()) * r;
+    let points: Vec<egui::Pos2> = (0..=24).map(|k| at(from + (to - from) * k as f32 / 24.0)).collect();
+    ui.painter().add(egui::Shape::line(points, egui::Stroke::new(t.space_2, ink)));
+    let (end, along, out) = (at(to), egui::vec2(-to.sin(), to.cos()), egui::vec2(to.cos(), to.sin()));
+    let head = r * 0.45;
+    ui.painter().add(egui::Shape::convex_polygon(vec![end + along * head, end + out * head * 0.6, end - out * head * 0.6], ink, egui::Stroke::NONE));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), solidcraft_ui_text::tr_label(label)));
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).backing_on_hover_text(solidcraft_ui_text::tr_label(label))
 }
 
 /// Full-width rule; Tokens: dialog_rule. Use between groups without extra padding.

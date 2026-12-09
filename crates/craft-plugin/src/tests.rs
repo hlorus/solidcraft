@@ -776,11 +776,11 @@ fn a_refused_entry_list_names_the_entry_and_the_rule() {
 fn larger_manifests_fit_without_removing_input_descriptions() {
     let serialized = serde_json::to_vec(&manifest()).unwrap();
     assert!(serialized.len() < 16 * 1024);
-    assert_eq!(MAX_MANIFEST_BYTES, 64 * 1024);
+    assert_eq!(MAX_MANIFEST_BYTES, 128 * 1024);
 
     // Whitespace pads a real manifest to exact byte boundaries without changing its
-    // meaning. The old 16 KiB cap no longer rejects a valid manifest.
-    for len in [16 * 1024 + 1, 64 * 1024] {
+    // meaning. The old 16 KiB and 64 KiB caps no longer reject a valid manifest.
+    for len in [16 * 1024 + 1, 64 * 1024 + 1, 128 * 1024] {
         let mut bytes = serialized.clone();
         bytes.resize(len, b' ');
         let parsed = parse_manifest(&bytes, "sample").unwrap();
@@ -789,7 +789,7 @@ fn larger_manifests_fit_without_removing_input_descriptions() {
 
     let mut too_large = serialized;
     too_large.resize(MAX_MANIFEST_BYTES + 1, b' ');
-    assert!(matches!(parse_manifest(&too_large, "sample"), Err(HostError::LimitExceeded { limit }) if limit.contains("64 KiB")));
+    assert!(matches!(parse_manifest(&too_large, "sample"), Err(HostError::LimitExceeded { limit }) if limit.contains("128 KiB")));
 }
 
 #[test]
@@ -917,6 +917,35 @@ fn dialog_layout_annotations_are_checked_at_load() {
     ] {
         assert!(refused(json!({}), json!({"x-solidcraft-help":url}), "x-solidcraft-help"), "{url}");
     }
+}
+
+#[test]
+fn list_annotations_are_checked_at_load() {
+    let with = |extra: Value| {
+        let mut sections = json!({"type":"array","items":{"type":"object","properties":{
+            "kind":{"type":"string","enum":["pivot","shaft"]},
+            "length":{"type":"number"}
+        }}});
+        for (key, value) in extra.as_object().unwrap() {
+            sections[key] = value.clone();
+        }
+        let mut value = manifest();
+        value["runtime"]["entries"] =
+            json!([{"name":"make","input_schema":{"type":"object","properties":{"sections":sections,"width":{"type":"number"}}}}]);
+        parse(&value)
+    };
+    assert!(with(json!({"x-solidcraft-item-title":"{kind} {length}","x-solidcraft-item-kind":"kind"})).is_ok());
+    let refused = |extra: Value, key: &str| matches!(with(extra), Err(HostError::InvalidManifest { field, .. }) if field.ends_with(key));
+    assert!(refused(json!({"x-solidcraft-item-title":7}), "x-solidcraft-item-title"));
+    assert!(refused(json!({"x-solidcraft-item-title":"x".repeat(201)}), "x-solidcraft-item-title"));
+    for kind in [json!("length"), json!("missing"), json!(1)] {
+        assert!(refused(json!({"x-solidcraft-item-kind":kind}), "x-solidcraft-item-kind"), "{kind}");
+    }
+    // Only on a list.
+    let mut value = manifest();
+    value["runtime"]["entries"] =
+        json!([{"name":"make","input_schema":{"type":"object","properties":{"width":{"type":"number","x-solidcraft-item-title":"{width}"}}}}]);
+    assert!(matches!(parse(&value), Err(HostError::InvalidManifest { field, .. }) if field.ends_with("x-solidcraft-item-title")));
 }
 
 #[test]
