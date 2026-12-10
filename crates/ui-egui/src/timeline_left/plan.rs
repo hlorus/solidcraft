@@ -139,7 +139,7 @@ impl RowPlan {
                     feature.name.clone(),
                     icon_of(&feature.kind),
                     feature.suppressed,
-                    feature.kind.type_name(),
+                    crate::timeline::type_of(&feature.kind),
                     TimelineKind::of(&feature.kind),
                 )
             })

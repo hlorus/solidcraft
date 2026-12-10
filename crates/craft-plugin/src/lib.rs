@@ -795,6 +795,10 @@ pub struct Entry {
     /// Whether this entry appears in the Model tab's default Plugins group. None follows slot placement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_group: Option<bool>,
+    /// A feature (RFC 0002 phase 3): what a run makes is kept in a timeline folder that
+    /// runs the entry again when a design parameter its input names changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub feature: bool,
 }
 
 impl Entry {
@@ -859,6 +863,8 @@ struct DeclaredEntry {
     job: bool,
     #[serde(default)]
     model_group: Option<bool>,
+    #[serde(default)]
+    feature: bool,
 }
 impl From<EntryDeclaration> for Entry {
     fn from(value: EntryDeclaration) -> Self {
@@ -878,6 +884,7 @@ impl From<EntryDeclaration> for Entry {
                 slots: Vec::new(),
                 job: false,
                 model_group: None,
+                feature: false,
             },
             EntryDeclaration::Declared(value) => Self {
                 name: value.name,
@@ -906,6 +913,7 @@ impl From<EntryDeclaration> for Entry {
                 slots: value.slots,
                 job: value.job,
                 model_group: value.model_group,
+                feature: value.feature && value.kind == EntryKind::Command,
             },
         }
     }

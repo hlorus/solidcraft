@@ -307,6 +307,8 @@ fn read_plugin(dir: &Path, folder: &str) -> Result<(Plugin, bool), String> {
     }
     plugin.images = crate::plugin_images::load_with_groups(dir, &plugin.id, &plugin.entries, &plugin.ribbon_groups);
     plugin.swatches = crate::plugin_images::load_swatches(dir, &plugin.entries);
+    let icons = plugin.entries.iter().map(|entry| (entry.name.as_str(), crate::plugin_menu::command_icon(&plugin, entry)));
+    crate::plugin_images::keep_feature_look(&plugin.id, &plugin.name, icons);
     Ok((plugin, executable))
 }
 

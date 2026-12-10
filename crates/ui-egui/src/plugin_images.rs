@@ -163,6 +163,43 @@ fn read(dir: &Path, plugin_id: &str, rel: &str) -> Result<String, String> {
     Ok(name)
 }
 
+/// The installed plugins as the History shows the features they made (`FeatureKind::Plugin`):
+/// each plugin's name and its entries' icons, by plugin id, kept when the plugins are listed.
+/// The History's rows take `&'static str`s, and a plugin and its icons are few, so each new
+/// text is kept for the rest of the run.
+static FEATURE_LOOKS: std::sync::RwLock<BTreeMap<String, (&'static str, BTreeMap<String, &'static str>)>> = std::sync::RwLock::new(BTreeMap::new());
+
+fn kept(text: &str) -> &'static str {
+    static KEPT: std::sync::Mutex<std::collections::BTreeSet<&'static str>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match kept.get(text) {
+        Some(text) => text,
+        None => {
+            let text: &'static str = Box::leak(text.to_owned().into_boxed_str());
+            kept.insert(text);
+            text
+        }
+    }
+}
+
+/// Keep plugin `id`'s name and its entries' icons (entry name, icon name) for the History.
+pub(crate) fn keep_feature_look<'a>(id: &str, name: &str, icons: impl IntoIterator<Item = (&'a str, &'a str)>) {
+    let icons = icons.into_iter().map(|(entry, icon)| (entry.to_owned(), kept(icon))).collect();
+    FEATURE_LOOKS.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.to_owned(), (kept(name), icons));
+}
+
+/// The icon of a feature plugin `id`'s `entry` made: the entry's own, else the generic plugin icon.
+pub(crate) fn feature_icon(id: &str, entry: &str) -> &'static str {
+    let looks = FEATURE_LOOKS.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    looks.get(id).and_then(|(_, icons)| icons.get(entry).copied()).unwrap_or(GENERIC)
+}
+
+/// The name of plugin `id`, which made a feature: the installed plugin's, else its id.
+pub(crate) fn plugin_name(id: &str) -> &'static str {
+    let name = FEATURE_LOOKS.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).map(|(name, _)| *name);
+    name.unwrap_or_else(|| kept(id))
+}
+
 #[cfg(test)]
 #[path = "plugin_images_tests.rs"]
 mod tests;

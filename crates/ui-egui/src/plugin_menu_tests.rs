@@ -5107,3 +5107,23 @@ fn every_plugin_dialog_message_has_text() {
     missing.dedup();
     assert!(missing.is_empty(), "no text for {missing:?}");
 }
+
+/// Editing a feature a plugin made previews it, as a built-in feature's edit does, and the preview
+/// makes that feature again in its place (as Apply does) instead of adding one beside it.
+#[test]
+fn an_edited_plugin_feature_previews_in_its_place() {
+    use solidcraft_engine::doc::{FeatureKind, PluginRun};
+    let mut h = crate::scenario::Harness::new();
+    let mut arbor = entry("arbor", "edit", json!([]));
+    arbor.input_schema = json!({"type":"object","properties":{"length":{"type":"number","default":2.0}}});
+    h.app.plugin_menu.listed = vec![listed("watch", vec![arbor])];
+    h.app.plugin_menu.loaded = true;
+    let run = PluginRun { plugin: "watch".into(), entry: "arbor".into(), params: json!({"length": 3.0}), ..Default::default() };
+    let id = h.app.session.doc_mut().add_feature(FeatureKind::Plugin { run }, Some("Watch Arbor")).unwrap();
+    edit_plugin_feature(&mut h.app, id).unwrap();
+    // The stored values are checked first, as any populated form's are.
+    h.frames(3);
+    assert!(h.app.plugin_menu.dialog().unwrap().preview, "Preview is on");
+    let (_, _, cmds) = preview_commands(&h.app).expect("the edit is previewed");
+    assert_eq!((cmds[0].1["feature"].as_u64(), cmds[0].1["params"]["length"].as_f64()), (Some(id), Some(3.0)));
+}

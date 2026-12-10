@@ -4858,6 +4858,21 @@ impl Session {
         {
             self.doc = Arc::new(next);
         }
+        // Plugin features whose input names a parameter this edit changed run their entry again,
+        // in the same undo step (RFC 0002 phase 3, #20885). Their inner commands are nested.
+        let r = match r {
+            Ok(value)
+                if outermost
+                    && spec.undoable
+                    && self.replacements == replacements
+                    && !matches!(spec.id, "plugin.feature" | "plugin.run")
+                    && self.doc.plugin_features().next().is_some()
+                    && !Arc::ptr_eq(&self.doc, &before.doc) =>
+            {
+                cmd::plugin_feature::rerun_changed(self, &before.doc).map(|()| value)
+            }
+            r => r,
+        };
         // A parameter error that did not name the command names it here: the engine knows which
         // command ran, and the reader of the parameters may not (#6651).
         let r = match r {

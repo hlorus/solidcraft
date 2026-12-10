@@ -1502,6 +1502,8 @@ pub(crate) struct EntryDialog {
     /// The dialog's Preview box: the host draws what Run would change while the fields are filled.
     pub(crate) preview: bool,
     pub(crate) form_guard: Option<solidcraft_engine::schema::plugin::FormGuard>,
+    /// The feature a plugin made that this form edits: Apply makes it again.
+    pub(crate) feature: Option<u64>,
     pub(crate) changed: bool,
     /// A stale Apply finished revalidation; only then ask the person to Apply again.
     revalidated: bool,
@@ -1872,6 +1874,7 @@ fn open_entry_at(app: &mut SolveApp, p: usize, e: usize, source: Option<String>)
         picks_cleared: false,
         preview: !no_preview,
         form_guard: None,
+        feature: None,
         changed: false,
         revalidated: false,
         picker_fields: Vec::new(),
@@ -1902,6 +1905,19 @@ fn open_entry_at(app: &mut SolveApp, p: usize, e: usize, source: Option<String>)
 
 /// Open an entry's normal form with stored parameters. Shared by ui.start, deferred guest
 /// requests and future panel row actions (#19516); no plugin code runs here.
+/// Open the form of the feature `id` a plugin made, filled with the input it ran with: Apply
+/// makes it again with the edited input (RFC 0002 phase 3).
+pub(crate) fn edit_plugin_feature(app: &mut SolveApp, id: u64) -> Result<(), String> {
+    let run = app.session.doc.plugin_run(id).cloned().ok_or_else(|| "not a feature a plugin made".to_string())?;
+    open_form(app, &run.plugin, &run.entry, &run.params)?;
+    if let Some(dialog) = app.plugin_menu.dialogs.last_mut() {
+        dialog.feature = Some(id);
+        // A feature previews while it is edited, as a built-in one does (an entry with a preview).
+        dialog.preview = !dialog.no_preview && !dialog.job;
+    }
+    Ok(())
+}
+
 pub(crate) fn open_form(app: &mut SolveApp, plugin_id: &str, entry_name: &str, values: &Value) -> Result<(), String> {
     let guard =
         solidcraft_engine::schema::plugin::FormGuard { document_id: app.session.document_id.clone(), revision: app.session.design_revision() };
@@ -2660,7 +2676,11 @@ pub(crate) fn preview_commands(app: &SolveApp) -> Option<(u64, String, Vec<(Stri
         return None;
     }
     let params = dialog.ready(app).ok()?;
-    let run = json!({"path": dialog.plugin.path, "approval": dialog.plugin.approval, "entry": dialog.entry, "params": params});
+    let mut run = json!({"path": dialog.plugin.path, "approval": dialog.plugin.approval, "entry": dialog.entry, "params": params});
+    // An edited feature is made again in its place, as Apply does, not added beside itself.
+    if let Some(feature) = dialog.feature {
+        run["feature"] = json!(feature);
+    }
     Some((dialog.id, dialog.plugin.id.clone(), vec![("plugin.run".to_owned(), run)]))
 }
 
@@ -2790,8 +2810,11 @@ pub(crate) fn run_dialog(app: &mut SolveApp, id: u64) -> Result<(), String> {
         });
         return Ok(());
     }
-    let request = json!({"command":"plugin.run","params":{
+    let mut request = json!({"command":"plugin.run","params":{
         "path": dialog.plugin.path, "approval": dialog.plugin.approval, "entry": dialog.entry, "params": params, "form_guard": dialog.form_guard}});
+    if let Some(feature) = dialog.feature {
+        request["params"]["feature"] = json!(feature);
+    }
     queue(app, id, request, Some(consent));
     Ok(())
 }
