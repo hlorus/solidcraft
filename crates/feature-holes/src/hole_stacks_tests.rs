@@ -2,7 +2,7 @@
 //! Every expected value is derived by hand from the fixture's geometry.
 
 use cad_values::Vec3;
-use solidcore_record::brep::{Brep, Curve, Curve2, Edge, Face, Frame, Loop, OrientedEdge, OrientedFace, Shell, Surface};
+use solidcraft_kernel::api::record::brep::{Brep, Curve, Curve2, Edge, Face, Frame, Loop, OrientedEdge, OrientedFace, Shell, Surface};
 
 use super::{Bore, Options, Slot, bores, stacks};
 
@@ -57,6 +57,28 @@ fn round_hole() -> Brep {
         loops: vec![Loop::Edges { edges: vec![use_of(1, 0.0, 0.0), use_of(0, 0.0, 2.0), use_of(2, 2.0, 2.0), use_of(0, 0.0, 2.0)] }],
     };
     shelled(vec![seam, bottom, top], vec![face])
+}
+
+#[test]
+fn circular_rims_give_depth_in_either_face_parameter_order() {
+    let mut record = round_hole();
+    for swapped in [false, true] {
+        let holes = bores(&record).unwrap();
+        assert_eq!(holes.len(), 1, "{holes:?}");
+        assert_eq!(holes[0].t, [0.0, 2.0], "swapped={swapped}: {holes:?}");
+        let f = &mut record.faces[0];
+        f.domain.swap(0, 1);
+        for lp in &mut f.loops {
+            let Loop::Edges { edges } = lp else { continue };
+            for edge in edges {
+                if let Curve2::Spline { points, .. } = &mut edge.pcurve {
+                    for point in points {
+                        point.swap(0, 1);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A record of one obround slot: two half-cylinder ends, Ø6 and 3 mm thick, their centres 6 mm
