@@ -198,6 +198,8 @@ pub(crate) struct Layout {
     pub(crate) collapsible: bool,
     /// Whether a collapsible section starts folded when the dialog opens.
     pub(crate) section_folded: bool,
+    /// The field, a boolean, is drawn as a checkbox in its collapsible heading.
+    pub(crate) section_check: bool,
     /// The choice field whose current value is this field's unit.
     pub(crate) unit_from: Option<String>,
     /// The field's own unit, drawn while that choice has nothing chosen.
@@ -207,13 +209,14 @@ pub(crate) struct Layout {
 }
 impl Layout {
     fn read(property: &Value, collapsible: bool) -> Self {
-        use craft_plugin::layout::{HELP, SECTION, SECTION_OPEN, UNIT_FROM, help_url};
+        use craft_plugin::layout::{HELP, SECTION, SECTION_CHECK, SECTION_OPEN, UNIT_FROM, help_url};
         let text = |key: &str| property.get(key).and_then(Value::as_str).map(str::trim).map(str::to_owned);
         let section = text(SECTION);
         let collapsible = collapsible && section.as_ref().is_some_and(|s| !s.is_empty());
         Self {
             collapsible,
             section_folded: collapsible && property.get(SECTION_OPEN).and_then(Value::as_bool) == Some(false),
+            section_check: collapsible && property.get(SECTION_CHECK).and_then(Value::as_bool) == Some(true),
             section,
             // A property name, matched exactly as the manifest check matched it.
             unit_from: property.get(UNIT_FROM).and_then(Value::as_str).map(str::to_owned),
@@ -382,6 +385,7 @@ fn field(key: &str, property: &Value, required: bool) -> Option<(Field, Input)> 
         "x-solidcraft-grant",
         craft_plugin::layout::SECTION,
         craft_plugin::layout::SECTION_OPEN,
+        craft_plugin::layout::SECTION_CHECK,
         craft_plugin::layout::UNIT_FROM,
         craft_plugin::layout::HELP,
     ];
@@ -3322,13 +3326,25 @@ fn body(
                         } else if field.visible && field.layout.collapsible {
                             let default_open = !field.layout.section_folded;
                             let mut open = default_open;
-                            render(
-                                ui,
-                                [ToolField::content(
-                                    &format!("section:{}", field.key),
-                                    Content::Disclosure { label: title, default_open, expanded: &mut open },
-                                )],
-                            );
+                            let key = format!("section:{}", field.key);
+                            if let (true, Input::Boolean(checked)) = (field.layout.section_check, &mut *input) {
+                                // The field is the heading's checkbox, so it has no row of its own.
+                                let before = *checked;
+                                let enabled = field.enabled;
+                                ui.add_enabled_ui(enabled, |ui| {
+                                    render(
+                                        ui,
+                                        [ToolField::content(
+                                            &key,
+                                            Content::CheckedDisclosure { label: title, default_open, checked, expanded: &mut open },
+                                        )],
+                                    );
+                                });
+                                field.edited |= *checked != before;
+                                folded = !open;
+                                continue;
+                            }
+                            render(ui, [ToolField::content(&key, Content::Disclosure { label: title, default_open, expanded: &mut open })]);
                             folded = !open;
                         } else if field.visible {
                             render(ui, [ToolField::content(&format!("section:{}", field.key), Content::Heading(title))]);
