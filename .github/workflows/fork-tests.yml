@@ -1,0 +1,100 @@
+# Fork tests: the tests of the areas the fork's branches change, on GitHub's free runners, on
+# every push to the combined `dev` branch and from Actions > Fork tests > Run workflow.
+# The UI crate's test binary is too big to link here: its tests run in upstream's CI.
+name: Fork tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: "Test name filter for the engine's tests (default: the plugin tests)"
+        type: string
+        default: "plugin::"
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The free runner has 16 GB: fewer compilers at once, so linking the engine's test binary fits.
+  CARGO_BUILD_JOBS: 3
+  # No line tables: linking the design model's and the engine's test binaries together needs far
+  # less memory without them (a runner that runs out of memory dies without a log).
+  CARGO_PROFILE_CI_DEBUG: "false"
+
+jobs:
+  test:
+    name: Engine plugin and design-format tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      # Linking the engine's test binary alone peaked at about 15 GB of memory and 3 GB of swap.
+      - name: Swap
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile && sudo swapon /mnt/swapfile
+          free -h; df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # the history, to give each file its last commit's time (below)
+          fetch-depth: 0
+          filter: blob:none
+      # Unchanged files keep their time, so Cargo doesn't rebuild our own crates from the cache.
+      - name: File times from git
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          tracked = set(subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout.decode().split("\0"))
+          log = subprocess.run(["git", "log", "--format=%x01%ct", "--name-only", "--no-renames"], capture_output=True, check=True).stdout.decode()
+          done = set()
+          for block in log.split("\x01")[1:]:
+              lines = block.splitlines()
+              t = int(lines[0])
+              for f in lines[1:]:
+                  if f and f not in done and f in tracked:
+                      done.add(f)
+                      os.utime(f, (t, t))
+          print(f"{len(done)} of {len(tracked)} files")
+          PY
+      - uses: dtolnay/rust-toolchain@1.99.1
+      # The registry and git checkouts only: the build directory has its own cache below, which
+      # keeps our own crates (this action prunes them from a custom profile's directory).
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: fork-tests-x86_64
+          cache-targets: "false"
+      # target/ whole: with the files' git times above, Cargo compiles only crates a commit changes.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: target
+          key: fork-tests-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: fork-tests-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+      # Both test binaries in one build: separate `-p` builds resolve features apart and compile
+      # our crates twice.
+      - name: Build the tests
+        run: |
+          # memory and disk every two minutes, so a runner that dies shows why
+          ( while true; do echo "== $(date -u +%H:%M) $(free -m | awk '/Mem:/ {printf "mem %s/%s MB ", $3, $2} /Swap:/ {printf "swap %s MB ", $3}')disk $(df -h / | awk 'NR==2 {print $4}') free"; sleep 120; done ) &
+          cargo test --profile ci -p solidcraft-doc -p solidcraft-engine --lib --no-run --message-format json > build.json
+          jq -r 'select(.profile.test == true and .executable != null) | "\(.target.name)=\(.executable)"' build.json > tests.txt
+          cat tests.txt
+          du -sh target
+      - name: Design format and plugin feature records
+        run: $(grep '^solidcraft_doc=' tests.txt | cut -d= -f2) format plugin_feature feature_walk
+      - name: Engine plugin tests
+        run: $(grep '^solidcraft_engine=' tests.txt | cut -d= -f2) "${{ inputs.filter || 'plugin::' }}"
+      - name: Engine part interface tests
+        if: ${{ !inputs.filter }}
+        run: $(grep '^solidcraft_engine=' tests.txt | cut -d= -f2) "interfaces::"
