@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: fork-tests-${{ github.ref }}
@@ -30,8 +31,49 @@ env:
   CARGO_PROFILE_CI_DEBUG: "false"
 
 jobs:
+  # Whether anything these tests build changed since the last push whose tests ran and passed. A
+  # change only in the app's interface, docs or packaging skips them: they build the design model
+  # and the engine only. A run from Actions always tests.
+  changes:
+    name: What changed
+    runs-on: ubuntu-24.04
+    outputs:
+      test: ${{ steps.diff.outputs.test }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          test=true
+          if [ "$EVENT" = push ]; then
+            last=""
+            for id in $(gh api "repos/$REPO/actions/workflows/fork-tests.yml/runs?branch=dev&status=success&per_page=30" --jq '.workflow_runs[].id'); do
+              ran=$(gh api "repos/$REPO/actions/runs/$id/jobs" --jq '.jobs[] | select(.name == "Engine plugin and design-format tests") | .conclusion')
+              if [ "$ran" = success ]; then last=$(gh api "repos/$REPO/actions/runs/$id" --jq .head_sha); break; fi
+            done
+            echo "last tested: ${last:-none}"
+            if [ -n "$last" ] && git fetch -q origin "$last" 2>/dev/null; then
+              git diff --name-only "$last" HEAD > changed.txt
+              echo "$(wc -l < changed.txt) files changed since"
+              # what the doc and engine tests never build
+              if ! grep -v -E '^(crates/(ui-egui|ui-kit)/|docs/|apps/|packaging/|\.github/workflows/fork-build\.yml$)' changed.txt | grep -q .; then
+                test=false
+              fi
+            fi
+          fi
+          echo "test=$test" | tee -a "$GITHUB_OUTPUT"
+
   test:
     name: Engine plugin and design-format tests
+    needs: changes
+    if: needs.changes.outputs.test == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -85,6 +127,11 @@ jobs:
       # our crates twice.
       - name: Build the tests
         run: |
+          # Without .git the io and ui-egui build scripts stamp no commit, so a new commit alone
+          # doesn't rebuild them and every crate built on them (io hashes the model's sources from
+          # disk instead).
+          mv .git "$RUNNER_TEMP/dotgit"
+          trap 'mv "$RUNNER_TEMP/dotgit" .git' EXIT
           # memory and disk every two minutes, so a runner that dies shows why
           ( while true; do echo "== $(date -u +%H:%M) $(free -m | awk '/Mem:/ {printf "mem %s/%s MB ", $3, $2} /Swap:/ {printf "swap %s MB ", $3}')disk $(df -h / | awk 'NR==2 {print $4}') free"; sleep 120; done ) &
           cargo test --profile ci -p solidcraft-doc -p solidcraft-engine --lib --no-run --message-format json > build.json

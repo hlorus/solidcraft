@@ -1,8 +1,10 @@
 # Fork build: the Linux AppImage of this branch on GitHub's free runners
 # (upstream's own builds run on Blacksmith runners, only in tangency-labs).
 # Runs on every push to the `dev` branch and from Actions > Fork build >
-# Run workflow. Same toolchain and packaging script as upstream's test builds
-# (.github/workflows/test-build.yml); the version reads
+# Run workflow. The build directory is cached whole, so a push rebuilds only
+# the crates it changed and those built on them. Same toolchain and packaging
+# script as upstream's test builds (.github/workflows/test-build.yml); the
+# version reads
 # `<Cargo.toml version>-test+fork.<shortsha>`, a development build the in-app
 # updater never replaces.
 name: Fork build
@@ -37,20 +39,56 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # the history, to give each file its last commit's time (below)
+          fetch-depth: 0
+          filter: blob:none
+      # Unchanged files keep their time, so Cargo doesn't rebuild our own crates from the cache.
+      - name: File times from git
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          tracked = set(subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout.decode().split("\0"))
+          log = subprocess.run(["git", "log", "--format=%x01%ct", "--name-only", "--no-renames"], capture_output=True, check=True).stdout.decode()
+          done = set()
+          for block in log.split("\x01")[1:]:
+              lines = block.splitlines()
+              t = int(lines[0])
+              for f in lines[1:]:
+                  if f and f not in done and f in tracked:
+                      done.add(f)
+                      os.utime(f, (t, t))
+          print(f"{len(done)} of {len(tracked)} files")
+          PY
       - name: Install packaging tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends desktop-file-utils appstream zsync
       - uses: dtolnay/rust-toolchain@1.99.1
+      # The registry and git checkouts only: the build directory has its own cache below, which
+      # keeps our own crates too (this action keeps only the dependencies).
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           key: fork-linux-x86_64
+          cache-targets: "false"
+      # target/ whole: with the files' git times above, Cargo compiles only the crates a push
+      # changed and those built on them, at the release profile's full optimisation.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: target
+          key: fork-build-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: fork-build-target-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
       - name: Version
         run: |
           base="$(awk '/^\[/ { p = ($0 == "[workspace.package]"); next } p && $1 == "version" { gsub(/[" ]/, "", $3); print $3; exit }' Cargo.toml)"
           echo "SOLIDCRAFT_VERSION=${base%%-*}-test+fork.${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
       - name: Build and package (AppImage)
-        run: packaging/linux/package.sh --formats appimage
+        run: |
+          # Without .git the io and ui-egui build scripts stamp no commit, so a new commit alone
+          # doesn't rebuild them and every crate built on them (io hashes the model's sources from
+          # disk instead). The AppImage's version still names the commit (SOLIDCRAFT_VERSION).
+          mv .git "$RUNNER_TEMP/dotgit"
+          trap 'mv "$RUNNER_TEMP/dotgit" .git' EXIT
+          packaging/linux/package.sh --formats appimage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: solidcraft-fork-${{ github.sha }}-linux-appimage
