@@ -109,6 +109,14 @@ jobs:
                       done.add(f)
                       os.utime(f, (t, t))
           print(f"{len(done)} of {len(tracked)} files")
+          # Each folder the time of its newest file: build scripts that watch a folder (io's)
+          # otherwise see it changed by the checkout and rebuild everything built on them.
+          for root, dirs, files in os.walk(".", topdown=False):
+              if root.startswith("./.git") or root.startswith("./target"):
+                  continue
+              times = [os.lstat(os.path.join(root, n)).st_mtime for n in files + dirs if not os.path.islink(os.path.join(root, n))]
+              if times:
+                  os.utime(root, (max(times), max(times)))
           PY
       - uses: dtolnay/rust-toolchain@1.99.1
       # The registry and git checkouts only: the build directory has its own cache below, which
@@ -137,6 +145,7 @@ jobs:
           cargo test --profile ci -p solidcraft-doc -p solidcraft-engine --lib --no-run --message-format json > build.json
           jq -r 'select(.profile.test == true and .executable != null) | "\(.target.name)=\(.executable)"' build.json > tests.txt
           cat tests.txt
+          echo "compiled (not from the cache): $(jq -r 'select(.reason == "compiler-artifact" and .fresh == false) | .target.name' build.json | sort -u | tr '\n' ' ')"
           du -sh target
       - name: Design format and plugin feature records
         run: $(grep '^solidcraft_doc=' tests.txt | cut -d= -f2) format plugin_feature feature_walk

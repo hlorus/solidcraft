@@ -58,6 +58,14 @@ jobs:
                       done.add(f)
                       os.utime(f, (t, t))
           print(f"{len(done)} of {len(tracked)} files")
+          # Each folder the time of its newest file: build scripts that watch a folder (io's)
+          # otherwise see it changed by the checkout and rebuild everything built on them.
+          for root, dirs, files in os.walk(".", topdown=False):
+              if root.startswith("./.git") or root.startswith("./target"):
+                  continue
+              times = [os.lstat(os.path.join(root, n)).st_mtime for n in files + dirs if not os.path.islink(os.path.join(root, n))]
+              if times:
+                  os.utime(root, (max(times), max(times)))
           PY
       - name: Install packaging tools
         run: |
