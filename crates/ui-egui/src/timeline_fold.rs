@@ -134,12 +134,19 @@ impl View {
         shared: Option<&HashSet<u64>>,
     ) -> Self {
         let hides = !show_hidden && doc.components.iter().any(|c| c.history_hidden);
-        let shown = (within.is_some() || hides).then(|| {
+        // What a plugin's run made is shown as the one feature that made it (RFC 0002 phase 3).
+        let parts: HashSet<u64> = if show_hidden {
+            HashSet::new()
+        } else {
+            doc.plugin_features().filter_map(|f| f.plugin_run()).flat_map(|r| r.features.iter().copied()).collect()
+        };
+        let shown = (within.is_some() || hides || !parts.is_empty()).then(|| {
             doc.features
                 .iter()
                 .enumerate()
                 .filter(|(_, f)| within.is_none_or(|w| w.contains(&f.component) || shared.is_some_and(|ids| ids.contains(&f.id))))
                 .filter(|(_, f)| !hides || !doc.component_history_hidden(f.component))
+                .filter(|(_, f)| !parts.contains(&f.id))
                 .map(|(i, _)| i)
                 .collect()
         });

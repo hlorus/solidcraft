@@ -50,6 +50,10 @@ pub struct RunParams {
     /// preview sets it on its scratch design; a script sets it to try that path.
     #[serde(default)]
     pub preview: bool,
+    /// For an entry declared `feature`: make the feature with this id again with these params
+    /// (its form was opened to edit it).
+    #[serde(default)]
+    pub feature: Option<u64>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -113,6 +117,10 @@ pub struct RunResult {
     /// The fuel and host calls the entry used, each beside its limit. Omitted when no entry ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<craft_plugin::RunUsage>,
+    /// A feature entry's run: the feature it made (RFC 0002 phase 3), as `plugin.feature` reports
+    /// it, without the entry's result, which is `result`. Omitted for any other entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feature: Option<Value>,
 }
 
 /// A view command a plugin called, for the window to apply after the run lands.
@@ -738,6 +746,46 @@ pub enum ScreenAction {
 pub struct ScreenRunResult {
     pub plugin: String,
     pub action: ScreenAction,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_warnings: Vec<String>,
+}
+
+/// `plugin.feature`: run an installed plugin's entry as a feature that runs again when its input changes.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FeatureParams {
+    /// Installed plugin id.
+    pub plugin: String,
+    pub entry: String,
+    /// The entry's input. Strings in it may name design parameters: a change to one of them runs
+    /// the entry again.
+    #[serde(default = "empty_params")]
+    pub params: Value,
+    /// The package hash reviewed (plugin.tools or plugin.inspect); omitted: the installed one.
+    #[serde(default)]
+    pub approval: Option<String>,
+    /// The feature's name; omitted: the entry's.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Make the feature a plugin made with this id again, with this input (its input edited).
+    #[serde(default)]
+    pub replace: Option<u64>,
+}
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FeatureResult {
+    /// The feature: the timeline row of the entry's run.
+    pub feature: u64,
+    /// What the run made: features, joints and components.
+    pub features: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joints: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<u64>,
+    /// The parameters whose change runs it again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
+    /// The entry's own result.
+    pub result: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_warnings: Vec<String>,
 }

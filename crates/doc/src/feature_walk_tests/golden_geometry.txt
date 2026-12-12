@@ -298,3 +298,4 @@ mesh_convert
 mesh_reduce
 mesh_import
 repair
+plugin

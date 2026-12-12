@@ -1546,6 +1546,149 @@ mod native {
             s.execute("plugin.install", &json!({"path":zip,"replace":true,"approve":approve})).unwrap()["folder"].as_str().unwrap().into()
         }
     }
+    /// A feature a plugin made (RFC 0002 phase 3, #20885) is one row of the timeline, before what
+    /// its run made, and runs its entry again when a parameter its input names changes, in that
+    /// edit's undo step: its new output takes the old one's place and ids. Other edits leave it
+    /// alone, undo brings back the old run, and a run that can't happen (the plugin gone) keeps
+    /// the output and says why.
+    #[test]
+    fn a_feature_a_plugin_made_runs_again_when_a_parameter_its_input_names_changes() {
+        let fixture = Fixture::new("call $box");
+        let mut s = Session::default();
+        let installed = fixture.install(&mut s, json!({}));
+        s.execute("parameters.add", &json!({"name":"W","expression":"10 mm"})).unwrap();
+        let made = s.execute("plugin.feature", &json!({"plugin":"sample","entry":"make","params":{"width":"W"},"name":"Gear"})).unwrap();
+        let id = made["feature"].as_u64().unwrap();
+        let output = |s: &Session| s.doc.plugin_run(id).unwrap().features.clone();
+        let first = output(&s);
+        assert_eq!(first.len(), 1, "{made}");
+        assert_eq!(made["inputs"], json!(["W"]));
+        let row = s.doc.feature(id).unwrap();
+        assert_eq!(row.name, "Gear");
+        assert!(s.doc.feature_index(id) < s.doc.feature_index(first[0]), "the row comes before what its run made");
+        // an edit that changes no parameter it names leaves it alone
+        let counter = s.doc.next_id;
+        s.execute("parameters.add", &json!({"name":"H","expression":"5 mm"})).unwrap();
+        assert_eq!(output(&s), first);
+        assert_eq!(s.doc.next_id, counter, "nothing ran");
+        // W changes: the entry ran again, its new box in the old one's place, with its id
+        s.execute("parameters.change", &json!({"name":"W","expression":"12 mm"})).unwrap();
+        assert!(s.doc.next_id > counter, "the entry ran again");
+        assert_eq!(output(&s), first, "the new box has the old one's id");
+        assert_eq!(s.doc.features.len(), 2, "the row and one box: nothing of the old run is left");
+        assert_eq!(s.doc.plugin_run(id).unwrap().error, None);
+        // one undo brings back W and the first run
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(output(&s), first);
+        assert_eq!(s.doc.next_id, counter);
+        // without the plugin, the output stays and the feature says why
+        std::fs::remove_dir_all(&installed).unwrap();
+        s.execute("parameters.change", &json!({"name":"W","expression":"14 mm"})).unwrap();
+        assert_eq!(output(&s), first, "the last output stays");
+        assert_eq!(s.doc.features.len(), 2);
+        let error = s.doc.plugin_run(id).unwrap().error.clone().unwrap_or_default();
+        assert!(error.contains("not installed"), "{error}");
+        std::fs::remove_dir_all(&fixture.0).unwrap();
+    }
+
+    /// A feature keeps its input as given; where the entry's schema asks for a number, the entry
+    /// gets the expression's value (a length in mm, an angle in degrees, an integer rounded), and
+    /// the feature is named by the entry's title.
+    #[test]
+    fn a_feature_a_plugin_made_gets_the_values_of_the_expressions_its_input_keeps() {
+        // Make a box, then return the JSON argument the entry received.
+        let fixture = Fixture::new("call $box i32.const 4 local.get 2 i32.store i32.const 8 local.get 3 i32.store");
+        let mut manifest = manifest();
+        manifest["runtime"]["entries"] = json!([{"name":"make","input_schema":{"type":"object","title":"Gear","properties":{
+            "width":{"type":"number","unit":"mm"},"angle":{"type":"number","unit":"deg"},"teeth":{"type":"integer"},"name":{"type":"string"}}}}]);
+        std::fs::write(fixture.0.join("sample/plugin.json"), manifest.to_string()).unwrap();
+        let mut s = Session::default();
+        fixture.install(&mut s, json!({}));
+        s.execute("parameters.add", &json!({"name":"W","expression":"10 mm"})).unwrap();
+        // a count: a parameter without a unit (a plain number is a length otherwise)
+        s.execute("parameters.add", &json!({"name":"Z","expression":"40","unit":""})).unwrap();
+        let params = json!({"width":"W / 2","angle":"90 deg","teeth":"Z + 0.2","name":"W"});
+        let made = s.execute("plugin.feature", &json!({"plugin":"sample","entry":"make","params":params})).unwrap();
+        assert_eq!(made["result"], json!({"width":5.0,"angle":90.0,"teeth":40,"name":"W"}), "{made}");
+        let id = made["feature"].as_u64().unwrap();
+        assert_eq!(s.doc.feature(id).unwrap().name, "Gear");
+        assert_eq!(s.doc.plugin_run(id).unwrap().params, params, "the feature keeps the expressions");
+        assert_eq!(made["inputs"], json!(["W", "Z"]));
+        let error = s.execute("plugin.feature", &json!({"plugin":"sample","entry":"make","params":{"teeth":"Q"}})).unwrap_err().to_string();
+        assert!(error.contains("`teeth`") && error.contains("Q"), "{error}");
+        std::fs::remove_dir_all(&fixture.0).unwrap();
+    }
+
+    /// Previewing an edit of a feature a plugin made makes it again in its place, as Apply does:
+    /// its old output is replaced (and so not drawn under the new), not joined by a second copy.
+    #[test]
+    fn previewing_an_edit_of_a_feature_a_plugin_made_makes_it_again_in_its_place() {
+        let fixture = Fixture::new("call $box");
+        let mut manifest = manifest();
+        manifest["runtime"]["entries"] =
+            json!([{"name":"make","feature":true,"input_schema":{"type":"object","properties":{"width":{"type":"string"}}}}]);
+        std::fs::write(fixture.0.join("sample/plugin.json"), manifest.to_string()).unwrap();
+        let mut s = Session::default();
+        let installed = fixture.install(&mut s, json!({}));
+        let approval = s.execute("plugin.inspect", &json!({"path":installed})).unwrap()["approval"].clone();
+        let run = s.execute("plugin.run", &json!({"path":installed,"approval":approval,"entry":"make","params":{"width":"10 mm"}})).unwrap();
+        let id = run["feature"]["feature"].as_u64().unwrap();
+        let first = s.doc.plugin_run(id).unwrap().features.clone();
+        let features = s.doc.features.len();
+        let preview = json!({"path":installed,"approval":approval,"entry":"make","params":{"width":"12 mm"},"preview":true,"feature":id});
+        s.execute("plugin.run", &preview).unwrap();
+        assert_eq!(s.doc.features.len(), features, "the edit's preview made no second copy");
+        assert_eq!(s.doc.plugin_run(id).unwrap().features, first, "its output in the old one's place, with its ids");
+        assert_eq!(s.doc.plugin_run(id).unwrap().params, json!({"width":"12 mm"}));
+        assert!(!s.plugin_state.preview, "the preview flag is the session's again");
+        std::fs::remove_dir_all(&fixture.0).unwrap();
+    }
+
+    /// An entry declared `feature` makes a feature of the timeline when it runs. It is kept with
+    /// the design, still running again after the design is saved and opened; suppressing it
+    /// suppresses what it made; deleting it deletes what it made.
+    #[test]
+    fn a_feature_a_plugin_made_is_saved_suppressed_and_deleted_whole() {
+        let fixture = Fixture::new("call $box");
+        let mut manifest = manifest();
+        manifest["runtime"]["entries"] =
+            json!([{"name":"make","feature":true,"input_schema":{"type":"object","properties":{"width":{"type":"string"}}}}]);
+        std::fs::write(fixture.0.join("sample/plugin.json"), manifest.to_string()).unwrap();
+        let mut s = Session::default();
+        let installed = fixture.install(&mut s, json!({}));
+        s.execute("parameters.add", &json!({"name":"W","expression":"10 mm"})).unwrap();
+        let approval = s.execute("plugin.inspect", &json!({"path":installed})).unwrap()["approval"].clone();
+        let run = s.execute("plugin.run", &json!({"path":installed,"approval":approval,"entry":"make","params":{"width":"W"}})).unwrap();
+        let id = run["feature"]["feature"].as_u64().unwrap_or_else(|| panic!("a feature entry's run makes a feature: {run}"));
+        let output = |s: &Session| s.doc.plugin_run(id).unwrap().features.clone();
+        let first = output(&s);
+        assert_eq!(first.len(), 1);
+        // saved and opened again, it is the same feature, and still runs again
+        let dir = solidcraft_io::vfs::temp_dir().join(format!("solidcraft-plugin-feature-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("feature.solidcraft");
+        s.execute("file.save_as", &json!({"path":path})).unwrap();
+        let mut t = Session::default();
+        t.plugin_state.plugins_dir = s.plugin_state.plugins_dir.clone();
+        t.execute("doc.open", &json!({"path":path})).unwrap();
+        assert_eq!(t.doc.plugin_run(id).unwrap().params, json!({"width":"W"}));
+        let counter = t.doc.next_id;
+        t.execute("parameters.change", &json!({"name":"W","expression":"14 mm"})).unwrap();
+        assert!(t.doc.next_id > counter, "the entry ran again after opening");
+        assert_eq!(output(&t), first);
+        assert_eq!(t.doc.plugin_run(id).unwrap().error, None);
+        // suppressing it suppresses what it made, and back
+        t.execute("timeline.suppress", &json!({"feature":id,"suppressed":true})).unwrap();
+        assert!(t.doc.feature(first[0]).unwrap().suppressed, "its box is suppressed with it");
+        t.execute("timeline.suppress", &json!({"feature":id,"suppressed":false})).unwrap();
+        assert!(!t.doc.feature(first[0]).unwrap().suppressed);
+        // deleting it deletes what it made
+        t.execute("timeline.delete", &json!({"feature":id})).unwrap();
+        assert!(t.doc.features.is_empty(), "{:?}", t.doc.features.iter().map(|f| &f.name).collect::<Vec<_>>());
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&fixture.0).unwrap();
+    }
+
     #[test]
     fn limit_messages_preserve_explicit_requests_and_omit_missing_requests() {
         let fixture = Fixture::new("(loop $forever br $forever)");
