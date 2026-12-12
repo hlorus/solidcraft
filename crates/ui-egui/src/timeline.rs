@@ -507,6 +507,7 @@ pub(crate) fn icon_of(k: &FeatureKind) -> &'static str {
         FeatureKind::SurfaceTrim { .. } => "surface_trim",
         FeatureKind::SurfaceFillet { .. } | FeatureKind::SurfaceChamfer { .. } => "surface_fillet",
         FeatureKind::Plugin { run } => crate::plugin_images::feature_icon(&run.plugin, &run.entry),
+        FeatureKind::Imprint { .. } => "hole",
         other => crate::workspace::feature_icon(other).unwrap_or("feature"),
     }
 }

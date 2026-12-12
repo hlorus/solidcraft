@@ -16,6 +16,7 @@ pub mod batch_preflight;
 pub mod browser_find;
 pub mod capture;
 pub mod cmd;
+pub use cmd::interfaces::part_interfaces;
 pub mod control_auth;
 pub mod control_pending;
 pub mod cosmetic_threads;
@@ -5279,6 +5280,21 @@ impl Session {
             }
             r => r,
         };
+        // Interfaces placed against bodies make their holes again where the part moved or a value
+        // of its interface changed, in the same undo step (part interfaces prototype).
+        let r = match r {
+            Ok(value)
+                if outermost
+                    && spec.undoable
+                    && self.replacements == replacements
+                    && spec.id != "interface.place"
+                    && (self.doc.imprint_features().next().is_some() || !self.doc.interfaces.is_empty())
+                    && !Arc::ptr_eq(&self.doc, &before.doc) =>
+            {
+                cmd::interfaces::follow(self).map(|()| value)
+            }
+            r => r,
+        };
         // A parameter error that did not name the command names it here: the engine knows which
         // command ran, and the reader of the parameters may not (#6651).
         let r = match r {
@@ -7620,6 +7636,7 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         plastic,
         parts,
         gears,
+        interfaces,
         links,
         configs,
         favorites,
@@ -7688,6 +7705,7 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         && *plastic == b.plastic
         && *parts == b.parts
         && *gears == b.gears
+        && *interfaces == b.interfaces
         && *links == b.links
         && *configs == b.configs
         && *favorites == b.favorites

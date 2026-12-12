@@ -1,0 +1,776 @@
+//! Part interfaces (prototype; [`solidcraft_doc::interfaces`]): a part says where it meets the
+//! parts around it and what they must have there, and placing it against them makes that.
+//!
+//! `interface.define` keeps an interface on a component: a frame (a point and an axis, or a named
+//! joint origin) and its imprints, each a hole, a seat, a sink or a keep-out given as `solid.hole`'s
+//! own parameters. `interface.place` puts one occurrence's interface against target bodies: it
+//! drills each imprint's hole into the bodies named for it, in the design's frame, and keeps a
+//! [`FeatureKind::Imprint`] row before the holes. After any other edit, [`follow`] works out again
+//! what each row's holes would be made with (where the part now is, and the values of its
+//! interface) and makes them again where that differs, in the same undo step, keeping their ids.
+//! The holes cut the target's own definition, as any hole in it does.
+//!
+//! Prototype: the rebuild itself never makes holes; only edits do.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cad_values::Vec3;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use solidcraft_doc::expr::Kind;
+use solidcraft_doc::joints::JointOrigin;
+use solidcraft_doc::{Document, FeatureKind, Imprint, ImprintKind, ImprintRun, Interface};
+use solidcraft_geom::prelude::*;
+
+use super::CommandSpec;
+use super::plugin_feature::{Previous, keep_ids, marker_anchor, restore_marker};
+use crate::{Result, Session, params::bad};
+
+pub static COMMANDS: &[CommandSpec] = &[
+    CommandSpec::new("interface.define", "Define Interface", define).icon("hole").at("SOLID", "ASSEMBLE").params(
+        "name; component?: id or name (default: the active one; 0 or root: the design itself); at?: [x,y,z] lengths or \
+         length expressions (default the origin), axis?: [x,y,z] numbers or expressions without a unit (default +z), both \
+         in the component's coordinates | origin?: a joint origin's name, on the component's part (its frame); imprints: \
+         [{name, kind?: hole|seat|sink|keepout (default hole), start?: length along the axis from the point where it \
+         starts (default 0), end?: length along the axis where it ends (then it cuts exactly from start to end, \
+         no depth), against?: bool (goes against the axis), hole: solid.hole's parameters without position, \
+         direction and targets: diameter | thread | clearance (fit?), head?, type?, cb_diameter?, cb_depth?, \
+         cs_diameter?, cs_angle?, depth? (default through), …; strings may be expressions of the design's parameters}]; \
+         depth?: length a placing command sets the frame into the body the part goes into by default; \
+         each imprint's into?: seat|next (the body the part sits in, or the next one along the axis: for placing commands; \
+         the engine reads neither); delete?: bool → {interface}: keeps the interface on the component, replacing the one of that name",
+    ),
+    CommandSpec::new("interface.list", "Interfaces", list)
+        .noundo()
+        .params("component?: id or name → {interfaces}: the design's part interfaces (of that component)"),
+    CommandSpec::new("interface.place", "Place Interface", place).icon("hole").at("SOLID", "ASSEMBLE").params(
+        "part: occurrence id, or the name or id of a component placed once (0 or root: the design itself); interface: \
+         its name; targets: [bodies] (every imprint into these) | {imprint name: [bodies]}; name?; feature?: an imprint \
+         row's id, to change that row (not its name) (its part, interface and targets) instead of adding one → {feature, features}: \
+         drills each imprint into its bodies where the part's interface is, and keeps a row before the holes that makes \
+         them again whenever the part moves or the values of its interface change, in that edit's undo step",
+    ),
+    CommandSpec::new("interface.check", "Check Keep-outs", check).noundo().params(
+        "part?: occurrence id, or the name or id of a component placed once (default: every placed part with \
+         interfaces) → {clashes: [{part, interface, imprint, body, volume}]}: the bodies of other parts that take room a \
+         keep-out of the part's interfaces keeps (a cylinder its diameter wide and its depth long, from its start along \
+         or against the axis), each body where its part is first placed",
+    ),
+];
+
+#[derive(Deserialize)]
+struct DefineParams {
+    name: String,
+    #[serde(default)]
+    component: Option<Value>,
+    #[serde(default)]
+    at: Option<[Value; 3]>,
+    #[serde(default)]
+    axis: Option<[Value; 3]>,
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    depth: Option<Value>,
+    #[serde(default)]
+    imprints: Vec<Imprint>,
+    #[serde(default)]
+    delete: bool,
+}
+
+#[derive(Deserialize)]
+struct PlaceParams {
+    part: Value,
+    interface: String,
+    targets: Value,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    feature: Option<u64>,
+}
+
+/// `solid.hole`'s parameters an imprint may not give: the interface places it.
+const PLACED: &[&str] = &["position", "direction", "targets", "participants", "sketch", "points", "single", "flip", "name", "from_position"];
+
+fn key(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn component(doc: &Document, v: Option<&Value>, default: u64, cmd: &str) -> Result<u64> {
+    match v {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => {
+            let k = key(v);
+            doc.resolve_component(&k).map_err(|e| bad(cmd, e.to_string()))?.ok_or_else(|| bad(cmd, format!("no component `{k}`")))
+        }
+    }
+}
+
+/// An expression as text: a number is a length in mm (`unit`) or a plain number.
+fn expr_text(v: &Value, unit: &str, what: &str, cmd: &str) -> Result<String> {
+    match v {
+        Value::String(s) => Ok(s.clone()),
+        Value::Number(n) if unit.is_empty() => Ok(n.to_string()),
+        Value::Number(n) => Ok(format!("{n} {unit}")),
+        _ => Err(bad(cmd, format!("`{what}` must be numbers or expressions"))),
+    }
+}
+
+fn define(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "interface.define";
+    let p: DefineParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let name = p.name.trim().to_string();
+    if name.is_empty() {
+        return Err(bad(cmd, "an interface needs a name"));
+    }
+    let comp = component(&s.doc, p.component.as_ref(), s.active_component, cmd)?;
+    if p.delete {
+        if s.doc.interface(comp, &name).is_none() {
+            return Err(bad(cmd, format!("no interface `{name}` on that component")));
+        }
+        s.doc_mut().interfaces.retain(|i| !(i.component == comp && i.name == name));
+        return Ok(json!({"interface": null}));
+    }
+    let three = |v: &Option<[Value; 3]>, unit: &str, what: &str, default: [&str; 3]| -> Result<[String; 3]> {
+        match v {
+            None => Ok(default.map(str::to_string)),
+            Some([x, y, z]) => Ok([expr_text(x, unit, what, cmd)?, expr_text(y, unit, what, cmd)?, expr_text(z, unit, what, cmd)?]),
+        }
+    };
+    let at = three(&p.at, "mm", "at", ["0 mm", "0 mm", "0 mm"])?;
+    let axis = three(&p.axis, "", "axis", ["0", "0", "1"])?;
+    if p.origin.is_none() {
+        for e in &at {
+            s.doc.eval(e, Kind::Length).map_err(|why| bad(cmd, format!("`at`: {why}")))?;
+        }
+        let v: Vec<f64> =
+            axis.iter().map(|e| s.doc.eval(e, Kind::Unitless).map_err(|why| bad(cmd, format!("`axis`: {why}")))).collect::<Result<_>>()?;
+        if v.iter().map(|c| c * c).sum::<f64>() < 1e-18 {
+            return Err(bad(cmd, "`axis` must not be zero"));
+        }
+    }
+    if let Some(o) = &p.origin
+        && !s.doc.assembly.origins.iter().any(|n| &n.name == o)
+    {
+        return Err(bad(cmd, format!("no joint origin `{o}`")));
+    }
+    if p.imprints.is_empty() {
+        return Err(bad(cmd, "an interface needs imprints"));
+    }
+    let mut seen = BTreeSet::new();
+    for i in &p.imprints {
+        if i.name.trim().is_empty() || !seen.insert(i.name.clone()) {
+            return Err(bad(cmd, format!("each imprint needs a name of its own (`{}`)", i.name)));
+        }
+        if let Some(into) = &i.into
+            && into != "seat"
+            && into != "next"
+        {
+            return Err(bad(cmd, format!("imprint `{}`: `into` is seat or next", i.name)));
+        }
+        if let Some(k) = PLACED.iter().find(|k| i.hole.contains_key(**k)) {
+            return Err(bad(cmd, format!("imprint `{}`: the interface gives `{k}`", i.name)));
+        }
+        let sized = ["diameter", "thread", "clearance"].iter().any(|k| i.hole.contains_key(*k));
+        if !sized || (i.kind == ImprintKind::Keepout && !i.hole.contains_key("diameter")) {
+            return Err(bad(cmd, format!("imprint `{}` needs a diameter, a thread or a clearance (a keep-out: a diameter)", i.name)));
+        }
+        if i.kind == ImprintKind::Keepout && !i.hole.contains_key("depth") && i.end.is_none() {
+            return Err(bad(cmd, format!("keep-out `{}` needs a depth or an end (how long its room is)", i.name)));
+        }
+        if i.end.is_some() && ["depth", "to"].iter().any(|k| i.hole.contains_key(*k)) {
+            return Err(bad(cmd, format!("imprint `{}`: an end gives its length: leave out `depth`", i.name)));
+        }
+        for (what, e) in [("start", &i.start), ("end", &i.end)] {
+            if let Some(e) = e {
+                s.doc.eval(e, Kind::Length).map_err(|why| bad(cmd, format!("imprint `{}`: `{what}`: {why}", i.name)))?;
+            }
+        }
+    }
+    let depth = match &p.depth {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let e = expr_text(v, "mm", "depth", cmd)?;
+            s.doc.eval(&e, Kind::Length).map_err(|why| bad(cmd, format!("`depth`: {why}")))?;
+            Some(e)
+        }
+    };
+    let interface = Interface { name: name.clone(), component: comp, at, axis, origin: p.origin, depth, imprints: p.imprints };
+    let doc = s.doc_mut();
+    match doc.interfaces.iter_mut().find(|i| i.component == comp && i.name == name) {
+        Some(old) => *old = interface.clone(),
+        None => doc.interfaces.push(interface.clone()),
+    }
+    Ok(json!({"interface": interface}))
+}
+
+fn list(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "interface.list";
+    let comp = match p.get("component") {
+        None | Some(Value::Null) => None,
+        v => Some(component(&s.doc, v, 0, cmd)?),
+    };
+    let mut interfaces: Vec<Value> = s.doc.interfaces.iter().filter(|i| comp.is_none_or(|c| i.component == c)).map(|i| json!(i)).collect();
+    // a linked design's own, as the link builds it
+    let linked: Vec<u64> = s.doc.links.keys().copied().filter(|c| comp.is_none_or(|k| k == *c)).collect();
+    for c in linked.into_iter().filter(|c| !s.doc.interfaces.iter().any(|i| i.component == *c)) {
+        for mut i in interfaces_of(s, &s.doc, c).map_err(|why| bad(cmd, why))? {
+            i.component = c;
+            let mut v = json!(i);
+            v["linked"] = json!(true);
+            interfaces.push(v);
+        }
+    }
+    Ok(json!({"interfaces": interfaces}))
+}
+
+/// The occurrence `part` names: an occurrence id, or a component placed once.
+fn part_occurrence(doc: &Document, v: &Value, cmd: &str) -> Result<u64> {
+    if let Some(id) = v.as_u64()
+        && (id == 0 || doc.occurrences.iter().any(|o| o.id == id))
+    {
+        return Ok(id);
+    }
+    let comp = component(doc, Some(v), 0, cmd)?;
+    if comp == 0 {
+        return Ok(0);
+    }
+    let placed: Vec<u64> = doc.occurrences.iter().filter(|o| o.component == comp).map(|o| o.id).collect();
+    match placed.as_slice() {
+        [one] => Ok(*one),
+        [] => Err(bad(cmd, "that component is not placed")),
+        _ => Err(bad(cmd, "that component is placed more than once: give the occurrence id")),
+    }
+}
+
+fn component_of(doc: &Document, occurrence: u64) -> Option<u64> {
+    if occurrence == 0 { Some(0) } else { doc.occurrences.iter().find(|o| o.id == occurrence).map(|o| o.component) }
+}
+
+/// An interface as its holes are worked out from: its frame in its part's coordinates and its
+/// imprints, each with where it starts along the axis. A linked part's comes from its design
+/// file, with the values the link builds it with, and its imprints' sizes are numbers then.
+struct Resolved {
+    name: String,
+    at: Vec3,
+    axis: Vec3,
+    /// Each imprint, where it starts along the axis and where it ends when it gives an end.
+    imprints: Vec<(Imprint, f64, Option<f64>)>,
+}
+
+/// `solid.hole`'s parameters that are lengths, and angles: what a linked part's values come to.
+const LENGTHS: &[&str] = &["diameter", "depth", "cb_diameter", "cb_depth", "cs_diameter", "head_gap", "thread_depth", "head_clearance", "bridge"];
+const ANGLES: &[&str] = &["cs_angle", "tip_angle"];
+
+/// `iface` with its values read in `doc`; with `numbers`, its imprints' sizes too.
+fn resolve_in(doc: &Document, iface: &Interface, numbers: bool) -> std::result::Result<Resolved, String> {
+    let v = |e: &String, k: Kind| doc.eval(e, k).map_err(|why| format!("interface `{}`: {why}", iface.name));
+    let [x, y, z] = &iface.at;
+    let [i, j, k] = &iface.axis;
+    let at = Vec3::new(v(x, Kind::Length)?, v(y, Kind::Length)?, v(z, Kind::Length)?);
+    let axis = Vec3::new(v(i, Kind::Unitless)?, v(j, Kind::Unitless)?, v(k, Kind::Unitless)?);
+    let mut imprints = Vec::new();
+    for imprint in &iface.imprints {
+        let start = match &imprint.start {
+            Some(e) => doc.eval(e, Kind::Length).map_err(|why| format!("imprint `{}`: `start`: {why}", imprint.name))?,
+            None => 0.0,
+        };
+        let mut imprint = imprint.clone();
+        if numbers {
+            for (key, value) in imprint.hole.iter_mut() {
+                let kind = if LENGTHS.contains(&key.as_str()) {
+                    Kind::Length
+                } else if ANGLES.contains(&key.as_str()) {
+                    Kind::Angle
+                } else {
+                    continue;
+                };
+                if let Value::String(e) = value {
+                    let n = doc.eval(e, kind).map_err(|why| format!("imprint `{}`: `{key}`: {why}", imprint.name))?;
+                    *value = json!(tidy(if kind == Kind::Angle { n.to_degrees() } else { n }));
+                }
+            }
+        }
+        let end = match &imprint.end {
+            Some(e) => Some(doc.eval(e, Kind::Length).map_err(|why| format!("imprint `{}`: `end`: {why}", imprint.name))?),
+            None => None,
+        };
+        imprints.push((imprint, start, end));
+    }
+    Ok(Resolved { name: iface.name.clone(), at, axis, imprints })
+}
+
+/// Linked designs read for their interfaces, by file, its time and size, and the link's row and
+/// values: the design with those values.
+type SourceKey = (std::path::PathBuf, Option<std::time::SystemTime>, u64, Option<u64>, Vec<(String, String)>);
+static SOURCES: std::sync::LazyLock<std::sync::Mutex<Vec<(SourceKey, std::sync::Arc<Document>)>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+/// The design the component `comp` is linked to, with the row and the values the link builds it
+/// with; `None` for a component that is no linked design.
+fn linked_source(s: &Session, comp: u64) -> std::result::Result<Option<std::sync::Arc<Document>>, String> {
+    let Some(link) = s.doc.links.get(&comp).filter(|l| l.is_design()) else { return Ok(None) };
+    let file = super::design_link::resolve(s.path.as_deref(), &link.path);
+    let meta = std::fs::metadata(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let values: Vec<(String, String)> = link.parameters.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let key: SourceKey = (file.clone(), meta.modified().ok(), meta.len(), link.configuration, values.clone());
+    if let Some((_, doc)) = SOURCES.lock().ok().and_then(|kept| kept.iter().find(|(k, _)| *k == key).cloned()) {
+        return Ok(Some(doc));
+    }
+    let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut doc = solidcraft_io::read_design(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+    if let Some(row) = link.configuration {
+        doc.apply_configuration(solidcraft_doc::config::RowKey::Id(row)).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    if !values.is_empty() {
+        doc.set_parameters_within_limits(&values).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    let doc = std::sync::Arc::new(doc);
+    if let Ok(mut kept) = SOURCES.lock() {
+        if kept.len() >= 16 {
+            kept.remove(0);
+        }
+        kept.push((key, doc.clone()));
+    }
+    Ok(Some(doc))
+}
+
+/// The interfaces of the component `comp`: its own, or a linked design's (the design's own, with
+/// the link's values).
+fn interfaces_of(s: &Session, doc: &Document, comp: u64) -> std::result::Result<Vec<Interface>, String> {
+    let own: Vec<Interface> = doc.interfaces.iter().filter(|i| i.component == comp).cloned().collect();
+    if !own.is_empty() {
+        return Ok(own);
+    }
+    Ok(linked_source(s, comp)?.map(|src| src.interfaces.iter().filter(|i| i.component == 0).cloned().collect()).unwrap_or_default())
+}
+
+/// The interfaces a component offers to be placed: its own, or a linked design's (with the link's
+/// values); none when its linked design can't be read.
+pub fn part_interfaces(s: &Session, component: u64) -> Vec<Interface> {
+    interfaces_of(s, &s.doc, component).unwrap_or_default()
+}
+
+/// The interface `name` of the occurrence `part`, and its frame in the world: its point and its
+/// (unit) axis.
+fn resolve(s: &Session, doc: &Document, part: u64, name: &str) -> std::result::Result<(Resolved, Vec3, Vec3), String> {
+    let comp = component_of(doc, part).ok_or_else(|| format!("the part (occurrence {part}) is gone"))?;
+    let mut r = match doc.interface(comp, name) {
+        Some(iface) => resolve_in(doc, iface, false)?,
+        None => {
+            let src = linked_source(s, comp)?.ok_or_else(|| format!("the part has no interface `{name}`"))?;
+            let iface = src.interface(0, name).ok_or_else(|| format!("the part has no interface `{name}`"))?;
+            if iface.origin.is_some() {
+                return Err(format!("interface `{name}` of a linked part is at a joint origin: give it a point and an axis"));
+            }
+            resolve_in(&src, iface, true)?
+        }
+    };
+    if let Some(origin) = doc.interface(comp, name).and_then(|i| i.origin.clone()) {
+        let named = doc.assembly.origins.iter().find(|n| n.name == origin).ok_or_else(|| format!("no joint origin `{origin}`"))?;
+        let o = JointOrigin::new(part, named.origin.snap.clone());
+        let st = s.model.state();
+        let m = solidcraft_doc::joints::resolve_origin(doc, &st, &o).map_err(|e| format!("joint origin `{origin}`: {e}"))?;
+        (r.at, r.axis) = (Vec3::new(m[3][0], m[3][1], m[3][2]), Vec3::new(m[2][0], m[2][1], m[2][2]));
+    }
+    let m = if part == 0 { solidcraft_doc::IDENTITY } else { solidcraft_doc::joints::occurrence_world(doc, part) };
+    let axis = solidcraft_doc::apply_vector(&m, r.axis).normalized().ok_or_else(|| format!("interface `{name}` has no axis"))?;
+    let at = solidcraft_doc::apply_point(&m, r.at);
+    Ok((r, at, axis))
+}
+
+/// A number as the holes keep it: rounding noise doesn't make them again.
+fn tidy(v: f64) -> f64 {
+    let r = (v * 1e9).round() / 1e9;
+    if r == 0.0 { 0.0 } else { r }
+}
+
+/// How far back from its start a through hole starts drilling, off any face it starts on.
+const THROUGH_RUN_IN: f64 = 0.01;
+/// The same for an imprint from its start to its end: as little as keeps it off a face.
+const SPAN_RUN_IN: f64 = 1e-4;
+
+/// What a row's holes would be made with now: per imprint and target, `solid.hole`'s parameters.
+fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, String> {
+    let doc = s.placed_document();
+    let (iface, at, axis) = resolve(s, &doc, run.part, &run.interface)?;
+    let mut out = Vec::new();
+    for (imprint, start, end) in iface.imprints.iter().filter(|(i, ..)| i.kind != ImprintKind::Keepout) {
+        let Some(targets) = run.targets.get(&imprint.name) else { continue };
+        let start = *start;
+        // From its start to its end: drilled from just before the start (off any face there) the
+        // whole way, cutting what of its targets lies between.
+        if let Some(end) = *end {
+            let dir = if end >= start { axis } else { -axis };
+            let length = (end - start).abs();
+            let p = at + axis * start - dir * SPAN_RUN_IN;
+            for target in targets {
+                let mut hole = imprint.hole.clone();
+                hole.insert("position".into(), json!([tidy(p.x), tidy(p.y), tidy(p.z)]));
+                hole.insert("direction".into(), json!([tidy(dir.x), tidy(dir.y), tidy(dir.z)]));
+                hole.insert("depth".into(), json!(format!("{} mm", tidy(length + SPAN_RUN_IN))));
+                hole.insert("from_position".into(), json!(true));
+                hole.insert("targets".into(), json!([target]));
+                let sink = imprint.kind == ImprintKind::Sink;
+                out.push(json!({"imprint": imprint.name, "target": target, "blind": false, "span": tidy(length), "sink": sink, "hole": hole}));
+            }
+            continue;
+        }
+        let dir = if imprint.against { -axis } else { axis };
+        let through = !imprint.hole.contains_key("depth") && !imprint.hole.contains_key("to");
+        // A through hole drills from just before its start, wherever that is; a blind one starts
+        // on the target's first face its direction meets, its depth measured from there: found
+        // when it is drilled ([`drill`]), on the target as it is without the row's holes.
+        let p = at + axis * start - if through { dir * THROUGH_RUN_IN } else { Vec3::new(0.0, 0.0, 0.0) };
+        for target in targets {
+            let mut hole = imprint.hole.clone();
+            hole.insert("position".into(), json!([tidy(p.x), tidy(p.y), tidy(p.z)]));
+            hole.insert("direction".into(), json!([tidy(dir.x), tidy(dir.y), tidy(dir.z)]));
+            hole.insert("targets".into(), json!([target]));
+            if through {
+                hole.insert("from_position".into(), json!(true));
+            }
+            out.push(json!({"imprint": imprint.name, "target": target, "blind": !through, "hole": hole}));
+        }
+    }
+    // Blind ones first: one that starts on the target's face must find it there, before a hole
+    // through it on the same axis has opened that face.
+    out.sort_by_key(|spec| spec["blind"].as_bool() != Some(true));
+    Ok(out)
+}
+
+/// Where the ray from `from` along `dir` (a unit vector, in the world) first meets the body
+/// `target`, where its part is first placed; refused when no material of it lies ahead.
+fn entry(s: &Session, doc: &Document, target: &str, from: Vec3, dir: Vec3) -> std::result::Result<Vec3, String> {
+    let st = s.model.state();
+    let body = st.body(target).ok_or_else(|| format!("no body `{target}`"))?;
+    let placed = doc.component_transform(doc.body_component(target, body.feature));
+    let back = solidcraft_doc::mat_inverse(&placed).ok_or_else(|| format!("`{target}` is placed flat"))?;
+    let (o, d) = (solidcraft_doc::apply_point(&back, from), solidcraft_doc::apply_vector(&back, dir));
+    let misses = || format!("its axis misses `{target}`: it points away from it, or past it");
+    let (t, _) = body.body.raycast_face(o, d).filter(|(t, _)| *t >= -1e-9).ok_or_else(misses)?;
+    // Material ahead: right after the start (it starts in the target), or right after the first
+    // face the ray meets (it goes in there). A ray that only leaves the target cuts nothing.
+    const AHEAD: f64 = 1e-4;
+    if !body.body.contains(o + d * AHEAD) && !body.body.contains(o + d * (t + AHEAD)) {
+        return Err(misses());
+    }
+    Ok(from + dir * t)
+}
+
+/// Whether `p` (in the design's frame) is inside `target`'s material, not on its faces.
+fn inside(s: &Session, doc: &Document, target: &str, p: Vec3) -> bool {
+    let st = s.model.state();
+    let Some(body) = st.body(target) else { return false };
+    let placed = doc.component_transform(doc.body_component(target, body.feature));
+    solidcraft_doc::mat_inverse(&placed).is_some_and(|back| body.body.contains(solidcraft_doc::apply_point(&back, p)))
+}
+
+/// Drill `specs` at the marker, in the design's frame; returns the holes, in timeline order.
+fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> {
+    let before: BTreeSet<u64> = s.doc.features.iter().map(|f| f.id).collect();
+    let active = (s.active_component, s.active_occurrence_path.clone());
+    (s.active_component, s.active_occurrence_path) = (0, None);
+    let made = (|| -> Result<()> {
+        // Where each hole meets its target, on the targets as they are before any of them is
+        // drilled: a hole whose axis misses its target (a part mated the wrong way round, a target
+        // beside it) would cut nothing, or a sliver where it starts, and is refused saying so.
+        let doc = s.placed_document().into_owned();
+        let mut holes = Vec::new();
+        for spec in specs {
+            let mut hole = spec["hole"].clone();
+            let target = spec["target"].as_str().unwrap_or_default();
+            let read = |k: &str| -> Option<Vec3> {
+                let v: Vec<f64> = serde_json::from_value(hole[k].clone()).ok()?;
+                Some(Vec3::new(*v.first()?, *v.get(1)?, *v.get(2)?))
+            };
+            let (Some(from), Some(dir)) = (read("position"), read("direction")) else { continue };
+            // A through hole's position is drawn back off its start (THROUGH_RUN_IN): it is
+            // checked from the start itself.
+            let blind = spec["blind"].as_bool() == Some(true);
+            let span = spec["span"].as_f64();
+            let start = match span {
+                Some(_) => from + dir * SPAN_RUN_IN,
+                None if blind => from,
+                None => from + dir * THROUGH_RUN_IN,
+            };
+            let imprint = spec["imprint"].as_str().unwrap_or("");
+            // A sink from its start to its end (a part's room) is cut where it meets a target, and
+            // not into one it doesn't reach: a mobile's room meets one plate with some of its
+            // spans, the other with others. Any other imprint must meet each of its targets.
+            let room = spec["sink"].as_bool() == Some(true);
+            let p = match entry(s, &doc, target, start, dir) {
+                Ok(p) => p,
+                Err(_) if room => continue,
+                Err(why) => return Err(bad("interface.place", format!("imprint `{imprint}`: {why}"))),
+            };
+            // One from its start to its end meets its target before its end.
+            if let Some(length) = span
+                && p.dist(start) > length + 1e-9
+            {
+                if room {
+                    continue;
+                }
+                return Err(bad("interface.place", format!("imprint `{imprint}`: `{target}` is not between its start and its end")));
+            }
+            if blind {
+                hole["position"] = json!([tidy(p.x), tidy(p.y), tidy(p.z)]);
+            }
+            // The run-in keeps a span off a face it starts on; one that starts inside its target
+            // is drilled from its start, so it cuts no deeper there than it says.
+            if let Some(length) = span
+                && inside(s, &doc, target, start)
+            {
+                hole["position"] = json!([tidy(start.x), tidy(start.y), tidy(start.z)]);
+                hole["depth"] = json!(format!("{} mm", tidy(length)));
+            }
+            holes.push((spec["imprint"].as_str().unwrap_or("hole").to_owned(), hole));
+        }
+        for (imprint, mut hole) in holes {
+            let base = format!("{interface} {imprint}");
+            let free = (1..).map(|k| if k == 1 { base.clone() } else { format!("{base} {k}") }).find(|n| s.doc.find_feature(n).is_none());
+            hole["name"] = json!(free);
+            s.execute("solid.hole", &hole)?;
+        }
+        Ok(())
+    })();
+    (s.active_component, s.active_occurrence_path) = active;
+    made?;
+    Ok(s.doc.features.iter().map(|f| f.id).filter(|id| !before.contains(id)).collect())
+}
+
+fn place(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "interface.place";
+    let p: PlaceParams = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let part = part_occurrence(&s.doc, &p.part, cmd)?;
+    let comp = component_of(&s.doc, part).ok_or_else(|| bad(cmd, "no such part"))?;
+    let iface = resolve(s, &s.placed_document(), part, &p.interface).map_err(|why| bad(cmd, why))?.0;
+    let cut: Vec<&Imprint> = iface.imprints.iter().map(|(i, ..)| i).filter(|i| i.kind != ImprintKind::Keepout).collect();
+    let bodies = |v: &Value| -> Result<Vec<String>> {
+        let names: Vec<String> = serde_json::from_value(v.clone()).map_err(|_| bad(cmd, "targets are body names"))?;
+        let st = s.model.state();
+        if let Some(gone) = names.iter().find(|n| st.body(n).is_none()) {
+            return Err(bad(cmd, format!("no body `{gone}`")));
+        }
+        // The holes go into the target's own definition: a linked design's is in its file, which a
+        // hole made here would never reach.
+        for name in &names {
+            let owner = st.body(name).map(|b| s.doc.body_component(name, b.feature)).unwrap_or(0);
+            if s.doc.links.contains_key(&owner) {
+                return Err(bad(
+                    cmd,
+                    format!(
+                        "`{name}` is in a linked design: its holes would not be in its file; open that design to place them there, or break the link"
+                    ),
+                ));
+            }
+        }
+        Ok(names)
+    };
+    let targets: BTreeMap<String, Vec<String>> = match &p.targets {
+        Value::Array(_) => {
+            let all = bodies(&p.targets)?;
+            cut.iter().map(|i| (i.name.clone(), all.clone())).collect()
+        }
+        Value::Object(o) => {
+            let mut out = BTreeMap::new();
+            for (name, v) in o {
+                if !cut.iter().any(|i| &i.name == name) {
+                    return Err(bad(cmd, format!("the interface has no imprint `{name}` that cuts")));
+                }
+                out.insert(name.clone(), bodies(v)?);
+            }
+            out
+        }
+        _ => return Err(bad(cmd, "targets: [bodies] or {imprint: [bodies]}")),
+    };
+    if targets.values().all(Vec::is_empty) {
+        return Err(bad(cmd, "no imprint has a target"));
+    }
+    if let Some(id) = p.feature {
+        return change(s, id, ImprintRun { part, interface: iface.name.clone(), targets, ..Default::default() });
+    }
+    let mut run = ImprintRun { part, interface: iface.name.clone(), targets, ..Default::default() };
+    let specs = specs(s, &run).map_err(|why| bad(cmd, why))?;
+    let features = drill(s, &specs, &iface.name)?;
+    let Some(first) = features.first().and_then(|f| s.doc.feature_index(*f)) else {
+        return Err(bad(cmd, "no hole was made"));
+    };
+    run.features = features.clone();
+    run.made_from = json!(specs);
+    let kind = FeatureKind::Imprint { run };
+    let part_name = s.doc.components.iter().find(|c| c.id == comp).map(|c| c.name.clone()).unwrap_or_else(|| s.doc.name.clone());
+    let name = p.name.unwrap_or_else(|| format!("{} {}", part_name, iface.name));
+    let free = (1..).map(|k| if k == 1 { name.clone() } else { format!("{name} {k}") }).find(|n| s.doc.find_feature(n).is_none());
+    let id = match s.doc_mut().add_feature(kind.clone(), free.as_deref()) {
+        Ok(id) => id,
+        Err(_) => s.doc_mut().add_feature(kind, None)?,
+    };
+    // the row goes before its holes
+    let doc = s.doc_mut();
+    if let Some(at) = doc.feature_index(id) {
+        let row = doc.features.remove(at);
+        doc.features.insert(first.min(doc.features.len()), row);
+    }
+    Ok(json!({"feature": id, "features": features}))
+}
+
+/// The imprint row `id` with another part, interface or targets: its holes made again where they
+/// are in the timeline, keeping the ids of those still made.
+fn change(s: &mut Session, id: u64, wanted: ImprintRun) -> Result<Value> {
+    let cmd = "interface.place";
+    let old = s.doc.feature(id).and_then(|f| f.imprint_run()).cloned().ok_or_else(|| bad(cmd, format!("feature {id} is no imprint row")))?;
+    let before = s.doc.clone();
+    let run = ImprintRun { features: old.features.clone(), made_from: old.made_from.clone(), ..wanted };
+    let outcome = (|| {
+        let specs = specs(s, &run).map_err(|why| bad(cmd, why))?;
+        if let Some(r) = s.doc_mut().imprint_run_mut(id) {
+            *r = run.clone();
+        }
+        remake(s, id, &run, specs)
+    })();
+    if let Err(e) = outcome {
+        s.doc = before;
+        return Err(e);
+    }
+    let features = s.doc.feature(id).and_then(|f| f.imprint_run()).map(|r| r.features.clone()).unwrap_or_default();
+    Ok(json!({"feature": id, "features": features}))
+}
+
+/// Make the holes of the row `id` again from `specs`: on failure the design is as before.
+fn remake(s: &mut Session, id: u64, run: &ImprintRun, specs: Vec<Value>) -> Result<()> {
+    let saved = s.doc.clone();
+    let attempt = (|| {
+        let previous: Previous =
+            s.doc.features.iter().filter(|f| run.features.contains(&f.id)).map(|f| (f.id, std::mem::discriminant(&f.kind))).collect();
+        for (feature, _) in previous.iter().rev() {
+            if s.doc.feature(*feature).is_some() {
+                s.doc_mut().delete_feature(*feature)?;
+            }
+        }
+        // the targets as they are without the row's holes, for where blind ones start
+        s.refresh();
+        let anchor = marker_anchor(&s.doc);
+        let row = s.doc.feature_index(id).ok_or_else(|| bad("interface.place", "the row went with its holes"))?;
+        s.doc_mut().marker = Some((row + 1).min(s.doc.features.len()));
+        let made = drill(s, &specs, &run.interface);
+        restore_marker(s.doc_mut(), anchor);
+        let features = keep_ids(s.doc_mut(), &previous, made?);
+        if let Some(r) = s.doc_mut().imprint_run_mut(id) {
+            r.features = features;
+            r.made_from = json!(specs);
+            r.error = None;
+        }
+        Ok(())
+    })();
+    if attempt.is_err() {
+        s.doc = saved;
+    }
+    attempt
+}
+
+/// The holes rows made are suppressed with their row, and not without it.
+fn follow_suppression(s: &mut Session) {
+    let wanted: BTreeMap<u64, bool> =
+        s.doc.imprint_features().flat_map(|row| row.made_features().iter().map(|f| (*f, row.suppressed)).collect::<Vec<_>>()).collect();
+    if s.doc.features.iter().any(|f| wanted.get(&f.id).is_some_and(|w| *w != f.suppressed)) {
+        for f in s.doc_mut().features.iter_mut() {
+            if let Some(w) = wanted.get(&f.id) {
+                f.suppressed = *w;
+            }
+        }
+    }
+}
+
+/// After an edit: each row whose holes would now be made otherwise (the part moved, a value of
+/// its interface changed) makes them again, in timeline order. One that can't keeps its holes and
+/// records why.
+pub(crate) fn follow(s: &mut Session) -> Result<()> {
+    // An interface goes with its component (a part a plugin feature makes again is a new one).
+    let gone = |doc: &Document, c: u64| c != 0 && !doc.components.iter().any(|k| k.id == c);
+    if s.doc.interfaces.iter().any(|i| gone(&s.doc, i.component)) {
+        let doc = s.doc_mut();
+        let kept: Vec<Interface> = doc.interfaces.iter().filter(|i| !gone(doc, i.component)).cloned().collect();
+        doc.interfaces = kept;
+    }
+    follow_suppression(s);
+    let rows: Vec<u64> = s.doc.imprint_features().filter(|f| !f.suppressed).map(|f| f.id).collect();
+    for id in rows {
+        let Some(run) = s.doc.feature(id).and_then(|f| f.imprint_run()).cloned() else { continue };
+        let outcome = match specs(s, &run) {
+            Ok(specs) if json!(specs) == run.made_from => Ok(()),
+            Ok(specs) => remake(s, id, &run, specs).map_err(|e| e.to_string()),
+            Err(why) => Err(why),
+        };
+        let error = outcome.err();
+        if run.error != error
+            && let Some(r) = s.doc_mut().imprint_run_mut(id)
+        {
+            r.error = error;
+        }
+    }
+    Ok(())
+}
+
+/// A size an imprint keeps: a number (mm) or a length expression of `doc`.
+fn length(doc: &Document, v: Option<&Value>, what: &str) -> std::result::Result<f64, String> {
+    match v {
+        Some(Value::Number(n)) => n.as_f64().ok_or_else(|| format!("`{what}` is no number")),
+        Some(Value::String(e)) => doc.eval(e, Kind::Length).map_err(|why| format!("`{what}`: {why}")),
+        _ => Err(format!("`{what}` is missing")),
+    }
+}
+
+fn check(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "interface.check";
+    let doc = s.placed_document().into_owned();
+    let parts: Vec<u64> = match p.get("part") {
+        None | Some(Value::Null) => doc.occurrences.iter().map(|o| o.id).collect(),
+        Some(v) => vec![part_occurrence(&doc, v, cmd)?],
+    };
+    let st = s.model.state();
+    let mut clashes = Vec::new();
+    for occ in parts {
+        let Some(comp) = component_of(&doc, occ) else { continue };
+        for iface in interfaces_of(s, &doc, comp).map_err(|why| bad(cmd, why))? {
+            if !iface.imprints.iter().any(|i| i.kind == ImprintKind::Keepout) {
+                continue;
+            }
+            let (r, at, axis) = resolve(s, &doc, occ, &iface.name).map_err(|why| bad(cmd, why))?;
+            for (imprint, start, end) in r.imprints.iter().filter(|(i, ..)| i.kind == ImprintKind::Keepout) {
+                let at_what = |what: &str| format!("keep-out `{}`: {what}", imprint.name);
+                let d = length(&doc, imprint.hole.get("diameter"), "diameter").map_err(|why| bad(cmd, at_what(&why)))?;
+                let (dir, h) = match end {
+                    Some(end) => (if *end >= *start { axis } else { -axis }, (end - start).abs()),
+                    None => (
+                        if imprint.against { -axis } else { axis },
+                        length(&doc, imprint.hole.get("depth"), "depth").map_err(|why| bad(cmd, at_what(&why)))?,
+                    ),
+                };
+                let room = solidcraft_kernel::cylinder(at + axis * *start, dir, d / 2.0, h).map_err(|e| bad(cmd, at_what(&e.to_string())))?;
+                for b in st.bodies.iter() {
+                    let owner = doc.body_component(&b.name, b.feature);
+                    if owner == comp {
+                        continue;
+                    }
+                    let Some(back) = solidcraft_doc::mat_inverse(&doc.component_transform(owner)) else { continue };
+                    let Ok(local) = solidcraft_kernel::transform_matrix(&room, back) else { continue };
+                    let taken = match solidcraft_kernel::boolean(&b.body, &local, solidcraft_kernel::BoolOp::Intersect) {
+                        Ok(Some(x)) => solidcraft_kernel::measure(&x).map(|m| m.volume).unwrap_or(0.0),
+                        _ => 0.0,
+                    };
+                    if taken > 1e-9 {
+                        clashes.push(json!({"part": occ, "interface": iface.name, "imprint": imprint.name, "body": b.name, "volume": tidy(taken)}));
+                    }
+                }
+            }
+        }
+    }
+    Ok(json!({"clashes": clashes}))
+}
+
+#[cfg(test)]
+#[path = "interfaces_tests.rs"]
+mod tests;
