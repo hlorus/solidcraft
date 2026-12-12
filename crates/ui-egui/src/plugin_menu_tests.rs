@@ -1089,6 +1089,51 @@ fn collapsible_section_can_start_folded_keep_values_and_show_errors() {
 }
 
 #[test]
+fn a_section_checkbox_switches_its_section_on_and_folds_it_while_off() {
+    let schema = json!({"type":"object","x-solidcraft-sections":"collapsible","properties":{
+        "a_lights":{"type":"boolean","title":"Lights","default":false,"x-solidcraft-section":"Lights","x-solidcraft-section-check":true},
+        "b_count":{"type":"integer","title":"Count","default":3},
+        "c_notes":{"type":"boolean","title":"Keep notes","default":true,"x-solidcraft-section":""}
+    }});
+    let fields = form(&schema).expect("x-solidcraft-section-check keeps the field drawable");
+    assert!(fields[0].0.layout.section_check);
+    assert!(!fields[2].0.layout.section_check, "a divider has no checkbox");
+
+    let mut h = crate::scenario::Harness::new();
+    let mut command = entry("lamp", "edit", json!([]));
+    command.input_schema = schema;
+    h.app.plugin_menu.listed = vec![listed("lamps", vec![command])];
+    h.app.plugin_menu.loaded = true;
+    h.app.home.open = false;
+    open_entry(&mut h.app, 0, 0);
+    h.app.plugin_menu.dialogs.last_mut().unwrap().preview = false;
+    h.frames(4);
+    let sent = |h: &crate::scenario::Harness| params(h.app.plugin_menu.dialog().unwrap().fields.as_ref().unwrap()).unwrap();
+
+    // The checkbox sits in the heading: the field has no row, and the unticked section is folded.
+    assert!(crate::scenario::rect_of("dialog:section:Lights:check").is_some(), "the heading holds the checkbox");
+    assert!(crate::scenario::handle_at("plugin_dialog:field:a_lights").is_none(), "the field has no row of its own");
+    assert!(crate::scenario::handle_at("plugin_dialog:field:b_count").is_none(), "an unticked section is folded");
+    assert!(crate::scenario::handle_at("plugin_dialog:field:c_notes").is_some(), "the divider ends the section");
+
+    // Its heading does not open it while it is unticked.
+    h.step(&json!({"click":{"handle":"dialog:section:Lights"}})).unwrap();
+    h.frames(3);
+    assert!(crate::scenario::handle_at("plugin_dialog:field:b_count").is_none(), "an unticked section stays folded");
+
+    // Ticking it opens the section and sends the value; unticking folds it again.
+    h.step(&json!({"click":{"handle":"dialog:section:Lights:check"}})).unwrap();
+    h.frames(3);
+    assert_eq!(sent(&h)["a_lights"], true);
+    assert!(crate::scenario::handle_at("plugin_dialog:field:b_count").is_some(), "ticking opens the section");
+    h.step(&json!({"click":{"handle":"dialog:section:Lights:check"}})).unwrap();
+    h.frames(3);
+    assert_eq!(sent(&h)["a_lights"], false);
+    assert!(crate::scenario::handle_at("plugin_dialog:field:b_count").is_none(), "unticking folds it");
+    assert_eq!(sent(&h)["b_count"], 3, "folded fields are still sent");
+}
+
+#[test]
 fn described_field_labels_and_values_show_the_same_tooltip() {
     for mut property in [
         json!({"type":"number","default":2}),
