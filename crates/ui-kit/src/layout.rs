@@ -674,6 +674,40 @@ pub fn card_section_with_trailing<R>(
     hover: impl FnOnce(bool),
     add: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
+    card(ui, id, title, default_open, (summary_icon, delete), hover, false, add).inner
+}
+
+/// A card of a list the person can reorder: [`card_section_with_trailing`] whose header also
+/// drags. The header's response says when a drag starts and ends; the caller moves the item.
+pub fn list_card<R>(
+    ui: &mut Ui,
+    id: impl egui::AsIdSalt,
+    title: &str,
+    default_open: bool,
+    delete: Option<CardDelete<'_>>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> ListCard<R> {
+    card(ui, id, title, default_open, (None, delete), |_| {}, true, add)
+}
+
+/// What a [`list_card`] drew: its contents' result while open, its header, and the whole card.
+pub struct ListCard<R> {
+    pub inner: Option<R>,
+    pub header: Response,
+    pub rect: egui::Rect,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn card<R>(
+    ui: &mut Ui,
+    id: impl egui::AsIdSalt,
+    title: &str,
+    default_open: bool,
+    (summary_icon, delete): (Option<&str>, Option<CardDelete<'_>>),
+    hover: impl FnOnce(bool),
+    drags: bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> ListCard<R> {
     let tokens = Tokens::get();
     let id = ui.make_persistent_id(id);
     let mut open = ui.ctx().data_mut(|data| data.get_persisted::<bool>(id)).unwrap_or(default_open);
@@ -696,7 +730,12 @@ pub fn card_section_with_trailing<R>(
                     heading_rect.max.x = action_rect.left();
                 }
             }
-            let header = ui.interact(heading_rect, id.with("header"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let sense = if drags { egui::Sense::click_and_drag() } else { egui::Sense::click() };
+            let header = ui.interact(heading_rect, id.with("header"), sense).on_hover_cursor(if drags {
+                egui::CursorIcon::Grab
+            } else {
+                egui::CursorIcon::PointingHand
+            });
             if header.clicked() {
                 open = !open;
                 header.request_focus();
@@ -728,7 +767,7 @@ pub fn card_section_with_trailing<R>(
                 crate::icons::paint_icon(ui.painter(), area, icon, f32::from(tokens.icon.a()) / 255.0);
             }
             if let Some(action) = delete {
-                let button = super::icon_button_colored(ui, action_rect, "delete", action.tooltip, Some(tokens.form_error));
+                let button = super::actions::colored_icon_button_with_id(ui, id.with("delete"), action_rect, "delete", action.tooltip, Some(tokens.form_error));
                 *action.clicked = button.clicked();
                 let visible = button.rect.intersect(ui.clip_rect());
                 solidcraft_ui_registry::publish_rect(action.target, button.rect);
@@ -740,10 +779,11 @@ pub fn card_section_with_trailing<R>(
             ui.ctx().accesskit_node_builder(header.id, |node| node.set_expanded(open));
             solidcraft_ui_registry::publish_target(&format!("dialog:card_header:{title}"), heading_rect);
             hover(ui.rect_contains_pointer(rect));
-            open.then(|| add(ui))
+            (open.then(|| add(ui)), header)
         });
     solidcraft_ui_registry::publish_rect(&format!("dialog:card:{title}"), card.response.rect);
-    card.inner
+    let (inner, header) = card.inner;
+    ListCard { inner, header, rect: card.response.rect }
 }
 
 /// Section with a renderer/method tag. Shares disclosure, typography and badge tokens with section_count.
@@ -809,12 +849,25 @@ fn section_with_badge<R>(
     add: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
     let key = ui.make_persistent_id(id);
-    section_with_key_and_badge(ui, key, title, default_open, badge, add)
+    section_with_key_and_badge(ui, key, title, default_open, badge, None, add)
 }
 
 /// Present a section inside a nested field scope using the disclosure identity of its host.
 pub fn section_with_key<R>(ui: &mut Ui, id: egui::Id, title: &str, default_open: bool, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-    section_with_key_and_badge(ui, id, title, default_open, (None, false, false), add)
+    section_with_key_and_badge(ui, id, title, default_open, (None, false, false), None, add)
+}
+
+/// [`section_with_key`] with a checkbox in its heading that switches the section on. Unticked,
+/// the section stays folded and its heading does not open it; ticking it opens the section.
+pub fn section_with_check<R>(
+    ui: &mut Ui,
+    id: egui::Id,
+    title: &str,
+    default_open: bool,
+    checked: &mut bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    section_with_key_and_badge(ui, id, title, default_open, (None, false, false), Some(checked), add)
 }
 
 fn section_with_key_and_badge<R>(
@@ -823,6 +876,7 @@ fn section_with_key_and_badge<R>(
     title: &str,
     default_open: bool,
     badge: (Option<String>, bool, bool),
+    check: Option<&mut bool>,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
     let (count, pending, compact) = badge;
@@ -835,7 +889,9 @@ fn section_with_key_and_badge<R>(
     let t = Tokens::get();
     ui.add_space(t.space_2);
 
-    let mut open = !pending && (searching || ui.ctx().data_mut(|data| data.get_persisted::<bool>(id)).unwrap_or(default_open));
+    // An unticked section is folded and inert, as a pending one is.
+    let mut inert = pending || check.as_deref() == Some(&false);
+    let mut open = !inert && (searching || ui.ctx().data_mut(|data| data.get_persisted::<bool>(id)).unwrap_or(default_open));
     let (rect, response) = ui.allocate_exact_size(
         vec2(
             dimension(ui.available_width()),
@@ -857,8 +913,21 @@ fn section_with_key_and_badge<R>(
         egui::pos2(rect.left() + t.form_section_icon_size / 2.0, rect.center().y),
         vec2(t.form_section_icon_size, t.form_section_icon_size),
     );
+    let mut text_left = (icon_rect.right() + t.form_gap_y).min(rect.right());
+    if let Some(checked) = check {
+        // Drawn over the heading, so a click on the box ticks it instead of folding the section.
+        let square = egui::Rect::from_center_size(egui::pos2(text_left + t.space_14 / 2.0, rect.center().y), vec2(t.space_14, t.space_14));
+        let check = super::checkbox_at(ui, square, title, checked);
+        solidcraft_ui_registry::publish_handle(&format!("dialog:section:{title}:check"), check.rect.center());
+        solidcraft_ui_registry::publish_rect(&format!("dialog:section:{title}:check"), check.rect);
+        if check.changed() {
+            inert = !*checked;
+            open = *checked;
+        }
+        text_left = (square.right() + t.space_6).min(rect.right());
+    }
     super::disclosure(ui.painter(), icon_rect.center(), open, t.form_dim);
-    let text_rect = egui::Rect::from_min_max(egui::pos2((icon_rect.right() + t.form_gap_y).min(rect.right()), rect.top()), rect.max);
+    let text_rect = egui::Rect::from_min_max(egui::pos2(text_left, rect.top()), rect.max);
     let caption = solidcraft_ui_text::tr_label(title).to_uppercase();
     let badge_value = count;
     let badge_width = badge_value.as_ref().map_or(0.0, |value| label_width(ui, value) + t.space_12);
@@ -902,7 +971,7 @@ fn section_with_key_and_badge<R>(
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_expanded(open));
     solidcraft_ui_registry::publish_handle(&format!("dialog:section:{title}"), response.rect.center());
     solidcraft_ui_registry::publish_rect(&format!("dialog:section:{title}"), rect);
-    if response.clicked() && !pending && !searching {
+    if response.clicked() && !inert && !searching {
         open = !open;
     }
     if !searching {

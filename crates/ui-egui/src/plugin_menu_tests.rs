@@ -1033,6 +1033,107 @@ fn layout_annotations_draw_headings_fold_sections_follow_units_and_link_help() {
 }
 
 #[test]
+fn collapsible_section_can_start_folded_keep_values_and_show_errors() {
+    let schema = json!({"type":"object","x-solidcraft-sections":"collapsible","properties":{
+        "a_depth":{"type":"number","title":"Depth","default":10,"x-solidcraft-section":"Depths"},
+        "b_ramp":{"type":"number","title":"Ramp angle","default":15,"x-solidcraft-section":"Ramping","x-solidcraft-section-open":false},
+        "c_lead":{"type":"number","title":"Lead-in","default":3},
+        "d_tabs":{"type":"array","title":"Tab edges","x-solidcraft-selection":{"version":1,"accept":["edge"]},"x-solidcraft-section":"Tabs","x-solidcraft-section-open":false},
+        "e_notes":{"type":"boolean","title":"Keep notes","default":true,"x-solidcraft-section":""}
+    }});
+    let fields = form(&schema).expect("x-solidcraft-section-open keeps scalar and selection fields drawable");
+    assert_eq!((fields[0].0.layout.collapsible, fields[0].0.layout.section_folded), (true, false), "sections default to open");
+    assert_eq!((fields[1].0.layout.collapsible, fields[1].0.layout.section_folded), (true, true));
+    assert_eq!((fields[3].0.layout.collapsible, fields[3].0.layout.section_folded), (true, true), "selection fields also honor section-open");
+
+    let mut h = crate::scenario::Harness::new();
+    let mut command = entry("pocket", "edit", json!([]));
+    command.input_schema = schema;
+    h.app.plugin_menu.listed = vec![listed("carvepath", vec![command])];
+    h.app.plugin_menu.loaded = true;
+    h.app.home.open = false;
+    open_entry(&mut h.app, 0, 0);
+    h.app.plugin_menu.dialogs.last_mut().unwrap().preview = false;
+    h.frames(4);
+
+    // Depths starts open; Ramping and Tabs start folded; the divider ends the folded section.
+    assert!(crate::scenario::handle_at("plugin_dialog:field:a_depth").is_some(), "default-open section starts expanded");
+    assert!(crate::scenario::rect_of("dialog:section:Ramping").is_some(), "folded section heading is still drawn");
+    assert!(crate::scenario::handle_at("plugin_dialog:field:b_ramp").is_none(), "section with section-open: false starts folded");
+    assert!(crate::scenario::handle_at("plugin_dialog:field:c_lead").is_none(), "subsequent fields in the folded section stay hidden");
+    assert!(crate::scenario::rect_of("dialog:section:Tabs").is_some(), "folded selection section heading is drawn");
+    assert!(crate::scenario::handle_at("plugin_dialog:field:e_notes").is_some(), "divider ends the folded section");
+
+    // Folded fields keep their values and are still sent when Run executes.
+    let sent = params(h.app.plugin_menu.dialog().unwrap().fields.as_ref().unwrap()).unwrap();
+    assert_eq!(sent["a_depth"], 10.0);
+    assert_eq!(sent["b_ramp"], 15.0);
+    assert_eq!(sent["c_lead"], 3.0);
+
+    // A folded field with an error is still drawn so its problem is never hidden.
+    let set_ramp = |h: &mut crate::scenario::Harness, value: Input| {
+        let fields = h.app.plugin_menu.dialogs.last_mut().unwrap().fields.as_mut().unwrap();
+        fields.iter_mut().find(|(f, _)| f.key == "b_ramp").unwrap().1 = value;
+        h.frames(2);
+    };
+    set_ramp(&mut h, Input::Typed("steep".into()));
+    assert!(crate::scenario::handle_at("plugin_dialog:field:b_ramp").is_some(), "a folded field Run refuses is still drawn");
+    set_ramp(&mut h, Input::Number(15.0));
+    assert!(crate::scenario::handle_at("plugin_dialog:field:b_ramp").is_none(), "fixing the error hides it again while folded");
+
+    // Clicking the folded section's heading expands it and reveals all of its fields.
+    h.step(&json!({"click":{"handle":"dialog:section:Ramping"}})).unwrap();
+    h.frames(3);
+    assert!(crate::scenario::handle_at("plugin_dialog:field:b_ramp").is_some(), "clicking heading expands folded section");
+    assert!(crate::scenario::handle_at("plugin_dialog:field:c_lead").is_some());
+}
+
+#[test]
+fn a_section_checkbox_switches_its_section_on_and_folds_it_while_off() {
+    let schema = json!({"type":"object","x-solidcraft-sections":"collapsible","properties":{
+        "a_lights":{"type":"boolean","title":"Lights","default":false,"x-solidcraft-section":"Lights","x-solidcraft-section-check":true},
+        "b_count":{"type":"integer","title":"Count","default":3},
+        "c_notes":{"type":"boolean","title":"Keep notes","default":true,"x-solidcraft-section":""}
+    }});
+    let fields = form(&schema).expect("x-solidcraft-section-check keeps the field drawable");
+    assert!(fields[0].0.layout.section_check);
+    assert!(!fields[2].0.layout.section_check, "a divider has no checkbox");
+
+    let mut h = crate::scenario::Harness::new();
+    let mut command = entry("lamp", "edit", json!([]));
+    command.input_schema = schema;
+    h.app.plugin_menu.listed = vec![listed("lamps", vec![command])];
+    h.app.plugin_menu.loaded = true;
+    h.app.home.open = false;
+    open_entry(&mut h.app, 0, 0);
+    h.app.plugin_menu.dialogs.last_mut().unwrap().preview = false;
+    h.frames(4);
+    let sent = |h: &crate::scenario::Harness| params(h.app.plugin_menu.dialog().unwrap().fields.as_ref().unwrap()).unwrap();
+
+    // The checkbox sits in the heading: the field has no row, and the unticked section is folded.
+    assert!(crate::scenario::rect_of("dialog:section:Lights:check").is_some(), "the heading holds the checkbox");
+    assert!(crate::scenario::handle_at("plugin_dialog:field:a_lights").is_none(), "the field has no row of its own");
+    assert!(crate::scenario::handle_at("plugin_dialog:field:b_count").is_none(), "an unticked section is folded");
+    assert!(crate::scenario::handle_at("plugin_dialog:field:c_notes").is_some(), "the divider ends the section");
+
+    // Its heading does not open it while it is unticked.
+    h.step(&json!({"click":{"handle":"dialog:section:Lights"}})).unwrap();
+    h.frames(3);
+    assert!(crate::scenario::handle_at("plugin_dialog:field:b_count").is_none(), "an unticked section stays folded");
+
+    // Ticking it opens the section and sends the value; unticking folds it again.
+    h.step(&json!({"click":{"handle":"dialog:section:Lights:check"}})).unwrap();
+    h.frames(3);
+    assert_eq!(sent(&h)["a_lights"], true);
+    assert!(crate::scenario::handle_at("plugin_dialog:field:b_count").is_some(), "ticking opens the section");
+    h.step(&json!({"click":{"handle":"dialog:section:Lights:check"}})).unwrap();
+    h.frames(3);
+    assert_eq!(sent(&h)["a_lights"], false);
+    assert!(crate::scenario::handle_at("plugin_dialog:field:b_count").is_none(), "unticking folds it");
+    assert_eq!(sent(&h)["b_count"], 3, "folded fields are still sent");
+}
+
+#[test]
 fn described_field_labels_and_values_show_the_same_tooltip() {
     for mut property in [
         json!({"type":"number","default":2}),
@@ -2358,6 +2459,49 @@ fn annotated_and_reserved_lists_become_selection_fields() {
     assert_eq!(reserved("points", Value::Null), None, "any other list is not guessed");
 }
 
+/// A field can take vertices, origin and construction planes and axes, and placed components. Each
+/// is sent as the engine's own reference, and a selected component fills a component field.
+#[test]
+fn vertex_plane_axis_and_component_fields_pick_and_send_their_kinds() {
+    use crate::selection::{AXES, OCCURRENCES, PLANES, VERTICES};
+    use cad_values::Vec3;
+    let schema = json!({"type":"object","required":["part","corner"],"properties":{
+        "part":{"type":"array","x-solidcraft-selection":{"version":1,"accept":["component"]}},
+        "corner":{"type":"array","maxItems":1,"x-solidcraft-selection":{"version":1,"accept":["vertex"]}},
+        "datum":{"type":"array","x-solidcraft-selection":{"version":1,"accept":["plane","axis"]}}
+    }});
+    let mut fields = form(&schema).expect("drawn");
+    let index = |fields: &[(Field, Input)], key: &str| fields.iter().position(|(f, _)| f.key == key).unwrap();
+    let (part, corner, datum) = (index(&fields, "part"), index(&fields, "corner"), index(&fields, "datum"));
+    assert!(matches!(fields[part].0.kind, Kind::Selection { accept, .. } if accept == OCCURRENCES));
+    assert!(matches!(fields[corner].0.kind, Kind::Selection { accept, max: Some(1), .. } if accept == VERTICES));
+    assert!(matches!(fields[datum].0.kind, Kind::Selection { accept, .. } if accept == PLANES | AXES));
+    let vertex = Sel::Vertex { body: "Body1".into(), point: Vec3::new(1.0, 2.0, 3.0) };
+    fields[part].1 = Input::Selection(vec![Sel::Occurrence { path: vec![7] }]);
+    fields[corner].1 = Input::Selection(vec![vertex.clone()]);
+    fields[datum].1 = Input::Selection(vec![Sel::Plane { name: "XY".into(), feature: None }, Sel::Axis { name: "Z".into(), feature: None }]);
+    let sent = params(&fields).unwrap();
+    assert_eq!(sent["part"], json!([{"type":"occurrence","path":[7]}]));
+    assert_eq!(sent["corner"], json!([serde_json::to_value(&vertex).unwrap()]));
+    assert_eq!(sent["corner"][0]["type"], "vertex");
+    assert_eq!(sent["datum"], json!([{"type":"plane","name":"XY"},{"type":"axis","name":"Z"}]));
+
+    // A selected placement fills the first field when it takes components.
+    let mut h = crate::scenario::Harness::new();
+    let occurrence = h.app.run("component.create", json!({"name":"Part"})).unwrap()["occurrence"].as_u64().unwrap();
+    h.app.run("solid.box", json!({"length":2,"width":3,"height":4})).unwrap();
+    h.app.run("component.activate", json!({"component":0})).unwrap();
+    h.app.run("select.set", json!({"items":[{"type":"occurrence","path":[occurrence]}]})).unwrap();
+    let mut pick = entry("pick", "edit", json!([]));
+    pick.input_schema = json!({"type":"object","properties":{
+        "part":{"type":"array","x-solidcraft-selection":{"version":1,"accept":["component"]}}}});
+    h.app.plugin_menu.listed = vec![listed("parts", vec![pick])];
+    h.app.plugin_menu.loaded = true;
+    open_entry(&mut h.app, 0, 0);
+    h.frames(2);
+    assert_eq!(picks(&h), vec![vec![Sel::Occurrence { path: vec![occurrence] }]]);
+}
+
 #[test]
 fn a_selection_annotation_this_host_cannot_honour_is_not_guessed() {
     let one = |property: Value| form(&json!({"type":"object","properties":{"p":property}}));
@@ -3098,6 +3242,38 @@ fn plugin_dialog_opens_docked_like_a_built_in_tool() {
     let floating = h.ctx.memory(|m| m.area_rect(second)).expect("the second dialog is drawn");
     assert!((floating.right() - docked.x).abs() > 12.0, "the second dialog floats: {floating:?}");
     assert_eq!(h.ctx.memory(|m| m.area_rect(first)).map(|r| r.min), Some(card.min), "the first one stays docked");
+}
+
+/// Synthetic artwork: an entry's picture at the root of its input schema is drawn under the
+/// dialog's fields, in the picture's proportions.
+#[test]
+fn a_plugin_dialog_draws_its_entry_picture_under_its_fields() {
+    let mut h = crate::scenario::Harness::new();
+    let dir = h.dir.join("diagram");
+    std::fs::create_dir_all(dir.join("pictures")).unwrap();
+    image::RgbImage::from_pixel(400, 200, image::Rgb([20, 90, 160])).save(dir.join("pictures/screw.png")).unwrap();
+    let mut command = entry("screw", "edit", json!([]));
+    command.input_schema = json!({"type":"object","x-solidcraft-image":"pictures/screw.png","properties":{
+        "length":{"type":"number","title":"Length","default":6}
+    }});
+    let mut plugin = listed("screws", vec![command, entry("plain", "edit", json!([]))]);
+    plugin.swatches = Arc::new(std::sync::OnceLock::from(crate::plugin_images::read_swatches(&dir, &plugin.entries)));
+    assert_eq!(plugin.swatches.get().unwrap().pictures.len(), 1, "the root picture is loaded");
+    h.app.plugin_menu.listed = vec![plugin];
+    h.app.plugin_menu.loaded = true;
+    open_entry(&mut h.app, 0, 0);
+    h.frames(4);
+    let card = h.ctx.memory(|m| m.area_rect(dialog_window_id(&h.app.plugin_menu.dialogs[0], false))).expect("the dialog is drawn");
+    let diagram = crate::scenario::rect_of("plugin_dialog:diagram").expect("the diagram is drawn");
+    assert!(card.contains_rect(diagram), "inside the card: {diagram:?} in {card:?}");
+    assert!((diagram.width() / diagram.height() - 2.0).abs() < 0.05, "in its own proportions: {diagram:?}");
+    let field = crate::scenario::handle_at("plugin_dialog:field:length").expect("the field is drawn");
+    assert!(field.y < diagram.top(), "below the fields");
+
+    h.app.plugin_menu.dialogs.clear();
+    open_entry(&mut h.app, 0, 1);
+    h.frames(4);
+    assert!(crate::scenario::rect_of("plugin_dialog:diagram").is_none(), "an entry without a picture has no diagram");
 }
 
 /// While Redefine Sketch Plane's card holds the docked place, a plugin dialog floats beside it

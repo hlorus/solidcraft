@@ -743,7 +743,7 @@ themselves; to show words instead, list the options as `oneOf`, each `{"const": 
 
 ### Headings, folding sections, units and help links
 
-A long dialog can be grouped and explained with four annotations. They change only how the dialog
+A long dialog can be grouped and explained with six annotations. They change only how the dialog
 is drawn: input checks, tool schemas and the values the plugin receives stay the same.
 
 ```json
@@ -752,7 +752,11 @@ is drawn: input checks, tool schemas and the values the plugin receives stay the
     "units": {"type": "string", "enum": ["mm", "in"], "default": "mm", "x-solidcraft-section": "Carcass"},
     "width": {"type": "number", "title": "Width", "default": 600, "x-solidcraft-unit-from": "units",
               "x-solidcraft-help": "https://example.com/woodwork/width"},
-    "drawers": {"type": "integer", "title": "Drawers", "default": 2, "x-solidcraft-section": "Drawers"}
+    "drawers": {"type": "integer", "title": "Drawers", "default": 2, "x-solidcraft-section": "Drawers",
+                "x-solidcraft-section-open": false},
+    "plinth": {"type": "boolean", "title": "Plinth", "default": false, "x-solidcraft-section": "Plinth",
+               "x-solidcraft-section-check": true},
+    "plinth_height": {"type": "number", "title": "Height", "default": 80}
   }}
 ```
 
@@ -760,9 +764,17 @@ is drawn: input checks, tool schemas and the values the plugin receives stay the
   The heading belongs to its field, so it hides when a condition hides that field. Headings follow
   the dialog's field order, so use them with `"x-solidcraft-field-order": "declared"`.
 - `"x-solidcraft-sections": "collapsible"` on the root lets each heading fold away the fields under
-  it, down to the next heading or divider. Sections start open each time the dialog
-  opens. Folded fields keep their values and are still sent. A folded field with an error is
-  still drawn.
+  it, down to the next heading or divider. Sections start open each time the dialog opens unless
+  their heading field sets `"x-solidcraft-section-open": false`. Folded fields keep their values and
+  are still sent. A folded field with an error is still drawn.
+- `x-solidcraft-section-open` on a field with a non-empty `x-solidcraft-section` when
+  `"x-solidcraft-sections": "collapsible"` is set controls whether that section starts open (`true`,
+  the default) or folded (`false`) each time the dialog opens.
+- `"x-solidcraft-section-check": true` on a boolean field with a non-empty `x-solidcraft-section`
+  when `"x-solidcraft-sections": "collapsible"` is set draws that field as a checkbox in its
+  heading instead of as a row of its own, for a section that switches a part of the command on.
+  While it is unticked the section stays folded and its heading does not open it; ticking it opens
+  the section. Its fields keep their values and are still sent either way.
 - `x-solidcraft-unit-from` on a number field names a string choice in the same schema. The
   choice's current value (for example `mm` or `in`) is drawn after the number instead of `unit`.
 - A number field whose `unit` is `"mm"` (without `x-solidcraft-unit-from`) is a length, drawn as
@@ -773,8 +785,48 @@ is drawn: input checks, tool schemas and the values the plugin receives stay the
   until the link is clicked.
 
 The manifest is refused when a heading is not text or is longer than 80 characters, when
-`x-solidcraft-sections` is anything but `"collapsible"`, when `x-solidcraft-unit-from` is not on a
-number field naming another field that is a string choice, or when a help link is not an https URL with a domain name.
+`x-solidcraft-sections` is anything but `"collapsible"`, when `x-solidcraft-section-open` is not a
+boolean or is not on a non-empty `x-solidcraft-section` field of a collapsible schema, when
+`x-solidcraft-section-check` is not a boolean or is not on such a field that is itself a boolean, when
+`x-solidcraft-unit-from` is not on a number field naming another field that is a string choice, or
+when a help link is not an https URL with a domain name.
+
+### List fields
+
+An array of objects (`items` with `properties`) is a list the person edits in the dialog: a box per
+item, folded until opened, each holding that item's fields. A box's bin removes the item, its header
+drags it to another place in the list, and Move up and Move down inside an open box do the same
+from the keyboard. Add comes after the last box; a box added there opens. The plugin receives the
+items in the order the person left them.
+
+```json
+"sections": {"type": "array", "title": "Sections", "minItems": 1, "maxItems": 12,
+  "x-solidcraft-item-kind": "kind", "x-solidcraft-item-title": "{kind} {length}",
+  "items": {"type": "object", "required": ["kind"], "properties": {
+    "kind": {"type": "string", "default": "shaft", "oneOf": [
+      {"const": "shaft", "title": "Shaft"}, {"const": "pivot", "title": "Pivot"}]},
+    "length": {"type": "number", "title": "Length", "default": 1, "minimum": 0.01, "unit": "mm"},
+    "tip": {"type": "string", "title": "End", "enum": ["rounded", "flat"], "default": "rounded",
+            "x-solidcraft-visible-when": {"field": "kind", "eq": "pivot"}}
+  }},
+  "default": [{"kind": "pivot", "length": 0.5}, {"kind": "shaft"}, {"kind": "pivot", "length": 0.5}]}
+```
+
+- Each item is a form of its own: number, whole number, checkbox, dropdown and text fields, with
+  their defaults, limits, conditions and conditional defaults. A condition inside `items` names a
+  field of the same item. Picks and lists inside an item are not drawn.
+- `default` gives the items the dialog starts with; without it the list starts with `minItems` new
+  items. `minItems` and `maxItems` are the counts Run checks: the bin hides at `minItems` and Add
+  turns off at `maxItems`.
+- `x-solidcraft-item-kind` names a string choice of the items. Add is then a dropdown of its values,
+  and the new item starts as the kind chosen there, with that kind's conditional defaults.
+- `x-solidcraft-item-title` is each box's title after its number, with `{key}` replaced by that
+  field's shown value: a choice's title, a number with its unit. A hidden field shows nothing.
+  Without it, a box shows the item's kind, or only its number.
+- A problem in an item is said with the list's title and the item's number ("Sections 2: Length").
+
+The manifest is refused when `x-solidcraft-item-title` is not text of at most 200 characters or is
+not on a list, or when `x-solidcraft-item-kind` does not name a string choice of the list's items.
 
 ### Font fields
 
@@ -1156,8 +1208,11 @@ key is the argument the plugin receives. The design follows the
 ```
 
 - **What it takes.** `accept` lists one or more of `profile`, `edge`, `face`, `body`,
-  `sketch_point` and `sketch_curve`. Sketch points and curves are picked with their sketch, because
-  ids repeat from one sketch to the next. A profile field takes profiles from any number of
+  `sketch_point`, `sketch_curve`, `vertex`, `plane`, `axis` and `component`. Sketch points and
+  curves are picked with their sketch, because ids repeat from one sketch to the next. `plane` takes
+  the origin and construction planes (add `face` for model faces), `axis` the origin and
+  construction axes and straight sketch lines, and `component` a placed component: a click on a
+  body or its Browser row picks the placement it belongs to. A profile field takes profiles from any number of
   sketches; the plugin decides what it accepts. The annotation has exactly `version` (1) and `accept`.
   An unknown version or category, or any other keyword on the property (`uniqueItems`, a detailed
   `items` schema), leaves Run off with the note to run the entry from the agent or the CLI.
@@ -1169,8 +1224,13 @@ key is the argument the plugin receives. The design follows the
   takes it: `{"type": "edge", "body": "Body1", "index": 3, "point": [x, y, z]}`,
   `{"type": "face", ...}`, `{"type": "body", "name": "Body1"}`,
   `{"type": "profile", "sketch": 2, "index": 0}`,
-  `{"type": "external_sketch_point", "sketch": 2, "id": "p3"}` and
-  `{"type": "external_sketch_curve", "sketch": 2, "id": "c1"}`, in pick order. `items`, if given,
+  `{"type": "external_sketch_point", "sketch": 2, "id": "p3"}`,
+  `{"type": "external_sketch_curve", "sketch": 2, "id": "c1"}`,
+  `{"type": "vertex", "body": "Body1", "point": [x, y, z]}`, `{"type": "plane", "name": "XY"}`
+  (or a construction plane's name, with its `"feature"` id: two can share a name),
+  `{"type": "axis", "name": "Z"}` (or a construction axis's name and `"feature"` id; a straight sketch line in an axis field comes as `{"type": "sketch_curve", "id": "c1",
+  "sketch": 2}`) and `{"type": "occurrence", "path": [3]}` (the placement's occurrence ids from the
+  top of the design), in pick order. `items`, if given,
   is only `{"type": "object"}`.
 - **Reserved lists.** Without the annotation, `bodies` and `body_ids` take bodies and send their
   names (`items` may be `{"type": "string"}`), and `selection`, `target` and `targets` take edges,
@@ -1267,6 +1327,18 @@ A partially illustrated choice shows tiles beside the option titles in its dropd
 available option has a usable swatch, the dialog offers a grid with a search box; search matches a
 case-insensitive substring of the title. Choosing either presentation still sends the option's
 `const` value. MCP and scripts use exactly the same input values as before.
+
+At the root of an entry's `input_schema`, `x-solidcraft-image` names a picture that explains the
+dialog's dimensions, such as a drawing of the part with its lengths marked:
+
+```json
+{"type": "object", "x-solidcraft-image": "pictures/screw.png", "properties": {"length": {"type": "number"}}}
+```
+
+It follows the same picture rules and limits. The picture is drawn under the fields across the
+dialog's width, in its own proportions and at most three quarters of that width tall, and scrolls
+with the fields, so a short window keeps them in view. A missing or refused picture is omitted with
+a warning, and the dialog works without it. It sends no value.
 
 ### View commands
 

@@ -105,6 +105,33 @@ fn option_images_allow_larger_files_and_refuse_oversized_or_escaping_ones() {
     assert!(swatches::decode_image("wide.png", &wide).is_err());
 }
 
+/// Synthetic pixels only: the root of an entry's input schema names the picture beside its dialog,
+/// under the picture rules; a refused one is a warning, never a refused plugin.
+#[test]
+fn an_entry_picture_at_the_schema_root_follows_the_picture_rules() {
+    let mut value = manifest();
+    value["runtime"]["entries"] =
+        json!([{"name":"make","input_schema":{"type":"object","x-solidcraft-image":"pictures/screw.png","properties":{"length":{"type":"number"}}}}]);
+    let parsed = parse(&value).expect("a root picture never refuses a plugin");
+    let mut entries = parsed.runtime.unwrap().entries;
+    for bad in [json!("../outside.png"), json!(7)] {
+        let mut entry = entries[0].clone();
+        entry.input_schema["x-solidcraft-image"] = bad;
+        entries.push(entry);
+    }
+    let entries = &entries;
+    let pixels = image::RgbImage::from_pixel(600, 300, image::Rgb([20, 90, 160]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    let png = out.into_inner();
+    let report = swatches::check(entries, |path| if path == "pictures/screw.png" { Ok(png.clone()) } else { Err("missing".into()) });
+    assert_eq!(report.pictures.keys().collect::<Vec<_>>(), ["pictures/screw.png"], "{:?}", report.warnings);
+    assert_eq!(report.pictures["pictures/screw.png"].size, [512, 256], "kept at most 512 pixels on a side");
+    assert!(report.images.is_empty(), "a root picture is not a swatch");
+    assert_eq!(report.warnings.len(), 2, "{:?}", report.warnings);
+    assert!(check_input(&entries[0].input_schema, &json!({"length":3.0})).is_ok(), "the annotation is not an input");
+}
+
 /// Synthetic pixels only: one file named as a swatch and as a picture is judged by each limit.
 #[test]
 fn a_file_named_as_swatch_and_picture_keeps_a_result_for_each_annotation() {
@@ -881,15 +908,44 @@ fn dialog_layout_annotations_are_checked_at_load() {
         value["runtime"]["entries"] = json!([{"name":"make","input_schema":schema}]);
         parse(&value)
     };
-    let ok = json!({"x-solidcraft-section":"Size","x-solidcraft-unit-from":"units","x-solidcraft-help":"https://example.com/size"});
+    let ok = json!({"x-solidcraft-section":"Size","x-solidcraft-section-open":false,"x-solidcraft-unit-from":"units","x-solidcraft-help":"https://example.com/size"});
     let entry = with(json!({"x-solidcraft-sections":"collapsible"}), ok).unwrap().runtime.unwrap().entries.remove(0);
     assert_eq!(entry.input_schema["properties"]["width"]["x-solidcraft-unit-from"], "units", "annotations reach the dialog unchanged");
+    assert_eq!(entry.input_schema["properties"]["width"]["x-solidcraft-section-open"], false);
+    assert!(with(json!({"x-solidcraft-sections":"collapsible"}), json!({"x-solidcraft-section":"Size","x-solidcraft-section-open":true})).is_ok());
     assert!(with(json!({}), json!({"x-solidcraft-section":""})).is_ok(), "an empty heading is a divider");
     let refused =
         |root: Value, extra: Value, key: &str| matches!(with(root, extra), Err(HostError::InvalidManifest { field, .. }) if field.ends_with(key));
     assert!(refused(json!({"x-solidcraft-sections":"tabs"}), json!({}), "x-solidcraft-sections"));
     assert!(refused(json!({}), json!({"x-solidcraft-section":7}), "x-solidcraft-section"));
     assert!(refused(json!({}), json!({"x-solidcraft-section":"x".repeat(81)}), "x-solidcraft-section"));
+    assert!(refused(
+        json!({"x-solidcraft-sections":"collapsible"}),
+        json!({"x-solidcraft-section":"Size","x-solidcraft-section-open":"false"}),
+        "x-solidcraft-section-open"
+    ));
+    assert!(refused(json!({}), json!({"x-solidcraft-section":"Size","x-solidcraft-section-open":false}), "x-solidcraft-section-open"));
+    assert!(refused(json!({"x-solidcraft-sections":"collapsible"}), json!({"x-solidcraft-section-open":false}), "x-solidcraft-section-open"));
+    assert!(refused(
+        json!({"x-solidcraft-sections":"collapsible"}),
+        json!({"x-solidcraft-section":"","x-solidcraft-section-open":false}),
+        "x-solidcraft-section-open"
+    ));
+    assert!(refused(
+        json!({"x-solidcraft-sections":"collapsible"}),
+        json!({"x-solidcraft-section":"   ","x-solidcraft-section-open":false}),
+        "x-solidcraft-section-open"
+    ));
+    let check = json!({"type":"boolean","x-solidcraft-section":"Lights","x-solidcraft-section-check":true});
+    assert!(with(json!({"x-solidcraft-sections":"collapsible"}), check.clone()).is_ok());
+    assert!(refused(json!({}), check, "x-solidcraft-section-check"), "only in a collapsible schema");
+    for extra in [
+        json!({"x-solidcraft-section":"Lights","x-solidcraft-section-check":true}),
+        json!({"type":"boolean","x-solidcraft-section":"","x-solidcraft-section-check":true}),
+        json!({"type":"boolean","x-solidcraft-section":"Lights","x-solidcraft-section-check":"yes"}),
+    ] {
+        assert!(refused(json!({"x-solidcraft-sections":"collapsible"}), extra.clone(), "x-solidcraft-section-check"), "{extra}");
+    }
     for source in [json!("missing"), json!("width"), json!(1)] {
         assert!(refused(json!({}), json!({"x-solidcraft-unit-from":source}), "x-solidcraft-unit-from"), "{source}");
     }
@@ -911,6 +967,35 @@ fn dialog_layout_annotations_are_checked_at_load() {
     ] {
         assert!(refused(json!({}), json!({"x-solidcraft-help":url}), "x-solidcraft-help"), "{url}");
     }
+}
+
+#[test]
+fn list_annotations_are_checked_at_load() {
+    let with = |extra: Value| {
+        let mut sections = json!({"type":"array","items":{"type":"object","properties":{
+            "kind":{"type":"string","enum":["pivot","shaft"]},
+            "length":{"type":"number"}
+        }}});
+        for (key, value) in extra.as_object().unwrap() {
+            sections[key] = value.clone();
+        }
+        let mut value = manifest();
+        value["runtime"]["entries"] =
+            json!([{"name":"make","input_schema":{"type":"object","properties":{"sections":sections,"width":{"type":"number"}}}}]);
+        parse(&value)
+    };
+    assert!(with(json!({"x-solidcraft-item-title":"{kind} {length}","x-solidcraft-item-kind":"kind"})).is_ok());
+    let refused = |extra: Value, key: &str| matches!(with(extra), Err(HostError::InvalidManifest { field, .. }) if field.ends_with(key));
+    assert!(refused(json!({"x-solidcraft-item-title":7}), "x-solidcraft-item-title"));
+    assert!(refused(json!({"x-solidcraft-item-title":"x".repeat(201)}), "x-solidcraft-item-title"));
+    for kind in [json!("length"), json!("missing"), json!(1)] {
+        assert!(refused(json!({"x-solidcraft-item-kind":kind}), "x-solidcraft-item-kind"), "{kind}");
+    }
+    // Only on a list.
+    let mut value = manifest();
+    value["runtime"]["entries"] =
+        json!([{"name":"make","input_schema":{"type":"object","properties":{"width":{"type":"number","x-solidcraft-item-title":"{width}"}}}}]);
+    assert!(matches!(parse(&value), Err(HostError::InvalidManifest { field, .. }) if field.ends_with("x-solidcraft-item-title")));
 }
 
 #[test]

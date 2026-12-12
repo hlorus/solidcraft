@@ -8,21 +8,35 @@ use serde_json::Value;
 pub const SECTION: &str = "x-solidcraft-section";
 /// On the root schema: `"collapsible"` lets each section's heading fold its fields away.
 pub const SECTIONS: &str = "x-solidcraft-sections";
+/// On a property with a non-empty [`SECTION`] when [`SECTIONS`] is `"collapsible"`:
+/// `false` starts that section folded when the dialog opens (`true` by default).
+pub const SECTION_OPEN: &str = "x-solidcraft-section-open";
+/// On a boolean property with a non-empty [`SECTION`] when [`SECTIONS`] is `"collapsible"`:
+/// `true` draws the field as a checkbox in its heading; while it is unticked the section stays
+/// folded.
+pub const SECTION_CHECK: &str = "x-solidcraft-section-check";
 /// On a number property: the sibling choice whose current value is the field's unit suffix.
 pub const UNIT_FROM: &str = "x-solidcraft-unit-from";
 /// On a property: an `https` page the field's help button opens.
 pub const HELP: &str = "x-solidcraft-help";
+/// On a list (an array of objects): each item's box title, with `{key}` standing for that item
+/// field's shown value, as in `"{kind} {length} mm"`.
+pub const ITEM_TITLE: &str = "x-solidcraft-item-title";
+/// On a list: the item's string choice that says what kind of item it is. Add then offers one
+/// item of each kind.
+pub const ITEM_KIND: &str = "x-solidcraft-item-kind";
 
 const MAX_TITLE: usize = 80;
 const MAX_URL: usize = 2048;
+const MAX_ITEM_TITLE: usize = 200;
 
 /// Refuse malformed layout annotations on `schema` (an entry's root input schema) at load.
 pub(crate) fn validate(schema: &Value, field: &str) -> Result<()> {
-    if let Some(style) = schema.get(SECTIONS)
-        && style.as_str() != Some("collapsible")
-    {
-        return Err(invalid(format!("{field}.{SECTIONS}"), "must be \"collapsible\" when present"));
-    }
+    let collapsible = match schema.get(SECTIONS) {
+        None => false,
+        Some(style) if style.as_str() == Some("collapsible") => true,
+        Some(_) => return Err(invalid(format!("{field}.{SECTIONS}"), "must be \"collapsible\" when present")),
+    };
     let Some(properties) = schema.get("properties").and_then(Value::as_object) else { return Ok(()) };
     for (key, property) in properties {
         let at = |name: &str| format!("{field}.properties.{key}.{name}");
@@ -30,6 +44,25 @@ pub(crate) fn validate(schema: &Value, field: &str) -> Result<()> {
             && !title.as_str().is_some_and(|t| t.chars().count() <= MAX_TITLE && !t.chars().any(char::is_control))
         {
             return Err(invalid(at(SECTION), format!("must be a heading of at most {MAX_TITLE} characters, or \"\" for a divider")));
+        }
+        if let Some(open) = property.get(SECTION_OPEN) {
+            let heading = property.get(SECTION).and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty());
+            if !open.is_boolean() || !collapsible || !heading {
+                return Err(invalid(
+                    at(SECTION_OPEN),
+                    "must be a boolean on a field with a non-empty x-solidcraft-section when x-solidcraft-sections is \"collapsible\"",
+                ));
+            }
+        }
+        if let Some(check) = property.get(SECTION_CHECK) {
+            let heading = property.get(SECTION).and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty());
+            let boolean = property.get("type").and_then(Value::as_str) == Some("boolean");
+            if !check.is_boolean() || !collapsible || !heading || !boolean {
+                return Err(invalid(
+                    at(SECTION_CHECK),
+                    "must be a boolean on a boolean field with a non-empty x-solidcraft-section when x-solidcraft-sections is \"collapsible\"",
+                ));
+            }
         }
         if let Some(source) = property.get(UNIT_FROM) {
             let choice = source
@@ -45,6 +78,21 @@ pub(crate) fn validate(schema: &Value, field: &str) -> Result<()> {
             && !url.as_str().is_some_and(help_url)
         {
             return Err(invalid(at(HELP), format!("must be an https:// link of at most {MAX_URL} characters")));
+        }
+        let item = property.get("items").filter(|_| property.get("type").and_then(Value::as_str) == Some("array"));
+        if let Some(title) = property.get(ITEM_TITLE)
+            && !(item.is_some() && title.as_str().is_some_and(|t| t.chars().count() <= MAX_ITEM_TITLE && !t.chars().any(char::is_control)))
+        {
+            return Err(invalid(at(ITEM_TITLE), format!("must be on a list and at most {MAX_ITEM_TITLE} characters")));
+        }
+        if let Some(kind) = property.get(ITEM_KIND) {
+            let choice = kind
+                .as_str()
+                .and_then(|name| item?.get("properties")?.get(name))
+                .filter(|p| p.get("type").and_then(Value::as_str) == Some("string") && (p.get("enum").is_some() || p.get("oneOf").is_some()));
+            if choice.is_none() {
+                return Err(invalid(at(ITEM_KIND), "must be on a list and name a string choice of its items"));
+            }
         }
     }
     Ok(())
