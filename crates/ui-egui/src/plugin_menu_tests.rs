@@ -1034,6 +1034,10 @@ fn a_deeper_section_folds_with_the_section_it_is_in() {
     let left = |name: &str| crate::scenario::rect_of(&format!("dialog:section:{name}")).map(|r| r.left());
     assert!(left("Beam").unwrap() > left("Lights").unwrap(), "a sub-section's heading is set in");
     assert_eq!(left("Motor"), left("Lights"), "a top section is not");
+    // Its fields are set in with it, so they read as part of it.
+    let row = |label: &str| crate::scenario::rect_of(&format!("dialog:row:{label}")).map(|r| r.left());
+    assert!(row("Colour").unwrap() > row("Count").unwrap(), "a sub-section's fields are set in");
+    assert_eq!(row("Motor"), row("Count"), "a top section's fields are not");
     assert!(crate::scenario::handle_at("plugin_dialog:field:b_count").is_some());
     assert!(crate::scenario::handle_at("plugin_dialog:field:d_angle").is_none(), "a folded sub-section hides its fields");
     assert!(crate::scenario::handle_at("plugin_dialog:field:e_colour").is_some(), "the next sub-section ends it");
