@@ -12,9 +12,10 @@
 //! field, a checkbox, a dropdown, a text field or a selection field per property. A selection
 //! field is the pick control Extrude's Profiles and Chamfer's Edges have: the viewport picks into
 //! the active one (through a [`crate::dialogs::Kind::PluginPick`] dialog, so picking is the
-//! native tools' own), and Run sends the picks as explicit references. Parts of a schema this
-//! dialog does not draw (nested objects, other lists) leave Run off with a note to run the entry
-//! from the agent or the CLI, where the full schema is available.
+//! native tools' own), and Run sends the picks as explicit references. A list of objects is a
+//! box per item, folded until opened, that the person adds, removes and reorders ([`list_rows`]).
+//! Parts of a schema this dialog does not draw (nested objects, other lists) leave Run off with a
+//! note to run the entry from the agent or the CLI, where the full schema is available.
 //!
 //! Run goes through the same `plugin.run` request the control channel sends, with the package's
 //! content hash read when the dialog opened: the computation runs on its worker and comes back as
@@ -203,6 +204,12 @@ pub(crate) struct Layout {
     pub(crate) section: Option<String>,
     /// The heading folds the fields under it, down to the next heading.
     pub(crate) collapsible: bool,
+    /// Whether a collapsible section starts folded when the dialog opens.
+    pub(crate) section_folded: bool,
+    /// The field, a boolean, is drawn as a checkbox in its collapsible heading.
+    pub(crate) section_check: bool,
+    /// How deep a collapsible section sits: 1 at the top, deeper ones fold with it.
+    pub(crate) section_level: u64,
     /// The choice field whose current value is this field's unit.
     pub(crate) unit_from: Option<String>,
     /// The field's own unit, drawn while that choice has nothing chosen.
@@ -212,11 +219,15 @@ pub(crate) struct Layout {
 }
 impl Layout {
     fn read(property: &Value, collapsible: bool) -> Self {
-        use craft_plugin::layout::{HELP, SECTION, UNIT_FROM, help_url};
+        use craft_plugin::layout::{HELP, SECTION, SECTION_CHECK, SECTION_LEVEL, SECTION_OPEN, UNIT_FROM, help_url};
         let text = |key: &str| property.get(key).and_then(Value::as_str).map(str::trim).map(str::to_owned);
         let section = text(SECTION);
+        let collapsible = collapsible && section.as_ref().is_some_and(|s| !s.is_empty());
         Self {
-            collapsible: collapsible && section.as_ref().is_some_and(|s| !s.is_empty()),
+            collapsible,
+            section_folded: collapsible && property.get(SECTION_OPEN).and_then(Value::as_bool) == Some(false),
+            section_check: collapsible && property.get(SECTION_CHECK).and_then(Value::as_bool) == Some(true),
+            section_level: if collapsible { property.get(SECTION_LEVEL).and_then(Value::as_u64).unwrap_or(1).max(1) } else { 1 },
             section,
             // A property name, matched exactly as the manifest check matched it.
             unit_from: property.get(UNIT_FROM).and_then(Value::as_str).map(str::to_owned),
@@ -264,6 +275,33 @@ pub(crate) enum Kind {
         max: Option<usize>,
         names: bool,
     },
+    /// A list of objects (`items` with `properties`): `item` is a new item's fields with their
+    /// defaults, `min` and `max` the counts Run checks, `title` the boxes' [`ITEM_TITLE`]
+    /// template, and `kind` the item field Add offers one item of each value of ([`ITEM_KIND`]).
+    List {
+        item: Vec<(Field, Input)>,
+        min: usize,
+        max: Option<usize>,
+        title: Option<String>,
+        kind: Option<String>,
+    },
+}
+
+use craft_plugin::layout::{ITEM_KIND, ITEM_TITLE};
+
+/// One item of a list field: its own fields, and an id that stays with it when it moves, so its
+/// box keeps its folding and widgets.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Row {
+    pub(crate) id: u64,
+    /// Added in this dialog: its box opens, where the stored and default items' boxes start folded.
+    pub(crate) added: bool,
+    pub(crate) fields: Vec<(Field, Input)>,
+}
+
+fn next_row_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The annotation that makes an array property a selection field.
@@ -271,6 +309,8 @@ pub(crate) const SELECTION_KEY: &str = "x-solidcraft-selection";
 
 /// What a selection field may take (`"accept"` in [`SELECTION_KEY`]), and the pick kind each is.
 /// Sketch points and curves are picked with their sketch: ids repeat from one sketch to the next.
+/// Planes and axes are the origin's and construction ones (an axis also a straight sketch line),
+/// and a component is a placement, picked on its bodies or its Browser row.
 pub(crate) const CATEGORIES: &[(&str, Accept)] = &[
     ("profile", crate::selection::PROFILES),
     ("edge", crate::selection::EDGES),
@@ -278,7 +318,17 @@ pub(crate) const CATEGORIES: &[(&str, Accept)] = &[
     ("body", crate::selection::BODIES),
     ("sketch_point", crate::selection::EXTERNAL_POINTS),
     ("sketch_curve", crate::selection::SKETCH_LINES),
+    ("vertex", crate::selection::VERTICES),
+    ("plane", crate::selection::PLANES),
+    ("axis", crate::selection::AXES),
+    ("component", crate::selection::OCCURRENCES),
 ];
+
+/// Whether a selection field that takes `accept` takes `sel` as it is selected: as a native
+/// dialog's input does, and a placement for a component field.
+fn takes_pick(accept: Accept, sel: &Sel) -> bool {
+    crate::dialogs::fits(accept, sel) || (accept & crate::selection::OCCURRENCES != 0 && matches!(sel, Sel::Occurrence { path } if !path.is_empty()))
+}
 
 /// A field's current value.
 #[derive(Clone, Debug, PartialEq)]
@@ -296,6 +346,8 @@ pub(crate) enum Input {
     Text(String),
     /// The picks, in the order they were picked.
     Selection(Vec<Sel>),
+    /// A list field's items, in order.
+    List(Vec<Row>),
 }
 
 /// Why Run is off.
@@ -305,6 +357,28 @@ pub(crate) enum Problem {
     Missing(String),
     /// A field's value is outside what its schema allows.
     Invalid(String),
+}
+
+/// Draws `add` set in for a section `depth` levels deep (1 is a top section, drawn as it is), with
+/// a thin rule down the left of each deeper section it is in, so a sub-section's heading and
+/// fields read as one block inside its parent's.
+fn in_section<R>(ui: &mut egui::Ui, depth: u64, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    if depth <= 1 {
+        return add(ui);
+    }
+    let t = solidcraft_theme::Tokens::get();
+    let mut rect = ui.available_rect_before_wrap();
+    let left = rect.min.x;
+    rect.min.x = (left + (depth - 1) as f32 * t.space_12).min(rect.max.x);
+    let inner = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), add);
+    let drawn = inner.response.rect;
+    // The rules run through the gaps between rows, so a section's rule is one unbroken line.
+    let gap = ui.spacing().item_spacing.y / 2.0;
+    for level in 2..=depth {
+        let x = left + (level - 1) as f32 * t.space_12 - t.space_12 / 2.0;
+        ui.painter().vline(x, (drawn.top() - gap)..=(drawn.bottom() + gap), egui::Stroke::new(1.0, t.dialog_rule));
+    }
+    inner.inner
 }
 
 /// The fields of an input schema, each with its default, or `None` when the schema has parts this
@@ -349,6 +423,30 @@ pub(crate) fn form(schema: &Value) -> Option<Vec<(Field, Input)>> {
     refresh_conditions(&mut fields).then_some(fields)
 }
 
+/// Keywords every field may carry beside its own constraints: they describe or place it.
+const ANNOTATIONS: &[&str] = &[
+    "type",
+    "title",
+    "description",
+    "default",
+    "unit",
+    "x-unit",
+    "units",
+    "examples",
+    "$comment",
+    "deprecated",
+    "x-solidcraft-visible-when",
+    "x-solidcraft-enabled-when",
+    "x-solidcraft-defaults",
+    "x-solidcraft-grant",
+    craft_plugin::layout::SECTION,
+    craft_plugin::layout::SECTION_OPEN,
+    craft_plugin::layout::SECTION_CHECK,
+    craft_plugin::layout::SECTION_LEVEL,
+    craft_plugin::layout::UNIT_FROM,
+    craft_plugin::layout::HELP,
+];
+
 fn field(key: &str, property: &Value, required: bool) -> Option<(Field, Input)> {
     let p = property.as_object()?;
     // Only keywords the dialog draws or checks before Run turns on; any other constraint
@@ -357,6 +455,9 @@ fn field(key: &str, property: &Value, required: bool) -> Option<(Field, Input)> 
     let listed = craft_plugin::hook_choices_field(property).ok()?;
     let kind = p.get("type")?.as_str()?;
     if kind == "array" {
+        if !p.contains_key(SELECTION_KEY) && p.get("items").is_some_and(|items| items.get("properties").is_some()) {
+            return list_field(key, p, required);
+        }
         return selection_field(key, p, required);
     }
     let choice = p.contains_key("enum") || p.contains_key("oneOf");
@@ -369,25 +470,6 @@ fn field(key: &str, property: &Value, required: bool) -> Option<(Field, Input)> 
         ("string", false) => &["minLength", "maxLength", "format", craft_plugin::FONT_KEY, craft_plugin::HOOK_CHOICES_KEY],
         _ => return None,
     };
-    const ANNOTATIONS: &[&str] = &[
-        "type",
-        "title",
-        "description",
-        "default",
-        "unit",
-        "x-unit",
-        "units",
-        "examples",
-        "$comment",
-        "deprecated",
-        "x-solidcraft-visible-when",
-        "x-solidcraft-enabled-when",
-        "x-solidcraft-defaults",
-        "x-solidcraft-grant",
-        craft_plugin::layout::SECTION,
-        craft_plugin::layout::UNIT_FROM,
-        craft_plugin::layout::HELP,
-    ];
     if p.keys().any(|k| !ANNOTATIONS.contains(&k.as_str()) && !allowed.contains(&k.as_str())) {
         return None;
     }
@@ -527,6 +609,138 @@ fn field(key: &str, property: &Value, required: bool) -> Option<(Field, Input)> 
     ))
 }
 
+/// An array of objects as a list field: each item is a form of its own, built by [`form`] from
+/// `items`, with scalar fields only (no picks, no lists in lists). `default` gives the first
+/// items, else the list starts with `minItems` new ones.
+fn list_field(key: &str, p: &Map<String, Value>, required: bool) -> Option<(Field, Input)> {
+    const LIST: &[&str] = &["items", "minItems", "maxItems", ITEM_TITLE, ITEM_KIND];
+    if p.keys().any(|k| !ANNOTATIONS.contains(&k.as_str()) && !LIST.contains(&k.as_str())) {
+        return None;
+    }
+    let count = |k: &str| p.get(k).map(|v| v.as_u64().and_then(|n| usize::try_from(n).ok()));
+    let (min, max) = (count("minItems").unwrap_or(Some(0))?, count("maxItems").map_or(Some(None), |m| m.map(Some))?);
+    if max.is_some_and(|max| max < min) {
+        return None;
+    }
+    let item = form(p.get("items")?)?;
+    if item.iter().any(|(field, _)| matches!(field.kind, Kind::Selection { .. } | Kind::List { .. })) {
+        return None;
+    }
+    let text = |k: &str| p.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let kind = text(ITEM_KIND);
+    if kind.as_ref().is_some_and(|kind| !item.iter().any(|(field, _)| &field.key == kind && matches!(field.kind, Kind::Choice { .. }))) {
+        return None;
+    }
+    let (mut field, _) = field_shell(key, p, required)?;
+    let rows = match p.get("default") {
+        Some(items) => rows_from(&item, items)?,
+        None => (0..min).map(|_| new_row(&item, false)).collect(),
+    };
+    field.kind = Kind::List { item, min, max, title: text(ITEM_TITLE), kind };
+    Some((field, Input::List(rows)))
+}
+
+/// A list field's own row before its kind is known: its label and description.
+fn field_shell(key: &str, p: &Map<String, Value>, required: bool) -> Option<(Field, Input)> {
+    let mut shell = p.clone();
+    shell.retain(|k, _| matches!(k.as_str(), "title" | "description" | "x-solidcraft-visible-when" | "x-solidcraft-enabled-when"));
+    shell.insert("type".into(), json!("boolean"));
+    field(key, &Value::Object(shell), required)
+}
+
+/// A new item of a list: its fields at their defaults.
+fn new_row(item: &[(Field, Input)], added: bool) -> Row {
+    let mut fields = item.to_vec();
+    refresh_conditions(&mut fields);
+    Row { id: next_row_id(), added, fields }
+}
+
+/// The items `value` stores, each read field by field like a stored form. `None` when it is not
+/// a list of objects.
+fn rows_from(item: &[(Field, Input)], value: &Value) -> Option<Vec<Row>> {
+    value
+        .as_array()?
+        .iter()
+        .map(|stored| {
+            let stored = stored.as_object()?;
+            let mut row = new_row(item, false);
+            for (field, input) in &mut row.fields {
+                if let Some(value) = stored.get(&field.key) {
+                    *input = stored_input(field, value).unwrap_or_else(|| Input::Raw(value.to_string()));
+                    field.edited = true;
+                    field.prefilled = true;
+                }
+            }
+            refresh_conditions(&mut row.fields);
+            Some(row)
+        })
+        .collect()
+}
+
+/// A list's items as the values they hold, partly filled ones included: what a hook and an edit
+/// form keep.
+fn list_value(rows: &[Row]) -> Value {
+    Value::Array(
+        rows.iter()
+            .map(|row| {
+                Value::Object(
+                    row.fields
+                        .iter()
+                        .filter(|(field, _)| field.visible)
+                        .filter_map(|(field, input)| Some((field.key.clone(), input_value(field, input)?)))
+                        .collect(),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// An item's box title: its number, then the list's [`ITEM_TITLE`] with each `{key}` replaced by
+/// that field's shown value (a number with its unit; nothing while the field is hidden), else the
+/// item's kind, else nothing more.
+fn row_title(title: Option<&str>, kind: Option<&str>, index: usize, row: &Row) -> String {
+    let shown = |key: &str| -> Option<String> {
+        let (field, input) = row.fields.iter().find(|(field, _)| field.key == key && field.visible)?;
+        match (&field.kind, input) {
+            (Kind::Choice { titles, .. }, Input::Choice(Some(i))) => titles.get(*i).cloned(),
+            (Kind::Number { unit, .. }, Input::Number(n)) => {
+                // At most four decimals, without trailing zeros: 0.3, not 0.30000000000000004.
+                let text = format!("{n:.4}");
+                let text = text.trim_end_matches('0').trim_end_matches('.');
+                Some(unit.as_deref().map_or_else(|| text.to_owned(), |unit| format!("{text} {unit}")))
+            }
+            (_, Input::Integer(n)) => Some(n.to_string()),
+            (_, Input::Typed(text) | Input::Text(text) | Input::Raw(text)) => Some(text.trim().to_owned()),
+            (_, Input::Boolean(b)) => Some(if *b { field.label.clone() } else { String::new() }),
+            _ => None,
+        }
+    };
+    let text = match (title, kind) {
+        (Some(template), _) => {
+            let mut out = String::new();
+            let mut rest = template;
+            while let Some(open) = rest.find('{') {
+                out.push_str(&rest[..open]);
+                match rest[open..].find('}') {
+                    Some(close) => {
+                        out.push_str(&shown(&rest[open + 1..open + close]).unwrap_or_default());
+                        rest = &rest[open + close + 1..];
+                    }
+                    None => {
+                        rest = &rest[open..];
+                        break;
+                    }
+                }
+            }
+            out.push_str(rest);
+            out.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+        (None, Some(kind)) => shown(kind).unwrap_or_default(),
+        (None, None) => String::new(),
+    };
+    if text.is_empty() { format!("{}", index + 1) } else { format!("{}  {text}", index + 1) }
+}
+
 /// An array property as a selection field: one annotated with [`SELECTION_KEY`]
 /// (`{"version": 1, "accept": [...]}`, sending selection references), or one of the list inputs
 /// the manifest reserves without it: `bodies` and `body_ids` take bodies and send their names;
@@ -547,6 +761,8 @@ fn selection_field(key: &str, p: &Map<String, Value>, required: bool) -> Option<
         "x-solidcraft-visible-when",
         "x-solidcraft-enabled-when",
         craft_plugin::layout::SECTION,
+        craft_plugin::layout::SECTION_OPEN,
+        craft_plugin::layout::SECTION_LEVEL,
         craft_plugin::layout::HELP,
     ];
     if p.keys().any(|k| !KEYWORDS.contains(&k.as_str())) {
@@ -753,10 +969,11 @@ fn default_input(field: &Field, value: &Value) -> Option<Input> {
             .iter()
             .map(|value| {
                 let pick = if *names { Sel::Body { name: value.as_str()?.to_owned() } } else { serde_json::from_value::<Sel>(value.clone()).ok()? };
-                crate::dialogs::fits(*accept, &pick).then_some(pick)
+                takes_pick(*accept, &pick).then_some(pick)
             })
             .collect::<Option<Vec<_>>>()
             .map(Input::Selection),
+        Kind::List { item, .. } => rows_from(item, value).map(Input::List),
     }
 }
 
@@ -815,6 +1032,11 @@ fn refresh_with_memory(fields: &mut [(Field, Input)], remembered: Option<&Value>
             }
         }
         field.controls = Some(controls);
+        if let Input::List(rows) = input {
+            for row in rows {
+                refresh_conditions(&mut row.fields);
+            }
+        }
         if declared_visible {
             if let Some(value) = scalar_value(field, input) {
                 values.insert(field.key.clone(), value);
@@ -882,6 +1104,22 @@ pub(crate) fn params(fields: &[(Field, Input)]) -> Result<Value, Problem> {
                 };
                 Some(Value::Array(items))
             }
+            (Kind::List { min, max, .. }, Input::List(rows)) => {
+                if rows.is_empty() && !field.required && !field.prefilled && *min > 0 {
+                    None
+                } else if rows.len() < *min || max.is_some_and(|m| rows.len() > m) {
+                    return Err(invalid());
+                } else {
+                    // A problem in an item is said with its number: "Sections 2: Length".
+                    let items = rows.iter().enumerate().map(|(i, row)| {
+                        params(&row.fields).map_err(|problem| match problem {
+                            Problem::Missing(label) => Problem::Missing(format!("{} {}: {label}", field.label, i + 1)),
+                            Problem::Invalid(label) => Problem::Invalid(format!("{} {}: {label}", field.label, i + 1)),
+                        })
+                    });
+                    Some(Value::Array(items.collect::<Result<Vec<_>, _>>()?))
+                }
+            }
             _ => return Err(invalid()),
         };
         let Some(value) = value else {
@@ -939,6 +1177,7 @@ fn within(kind: &Kind, value: &Value) -> bool {
             let n = s.chars().count();
             min_length.is_none_or(|m| n >= m) && max_length.is_none_or(|m| n <= m)
         }),
+        Kind::List { min, max, .. } => value.as_array().is_some_and(|items| items.len() >= *min && max.is_none_or(|m| items.len() <= m)),
         Kind::Boolean | Kind::Choice { .. } | Kind::Selection { .. } => true,
     }
 }
@@ -1559,6 +1798,9 @@ pub(crate) struct EntryDialog {
     validation_gate: Option<Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>>,
     /// Its first result has been shown: later previews leave the user's camera alone.
     preview_drawn: bool,
+    /// The package picture (`x-solidcraft-image` at the root of the input schema) drawn under
+    /// the fields, explaining them.
+    pub(crate) diagram: Option<String>,
 }
 
 struct FileJob {
@@ -1589,6 +1831,8 @@ fn hook_values(fields: &[(Field, Input)]) -> Value {
         let input = field.hook_baseline.as_ref().filter(|_| !field.edited).unwrap_or(input);
         if let Some(value) = scalar_value(field, input) {
             values.insert(field.key.clone(), value);
+        } else if let Input::List(rows) = input {
+            values.insert(field.key.clone(), list_value(rows));
         } else if matches!(input, Input::Selection(_)) {
             let mut field = field.clone();
             field.required = false;
@@ -1853,6 +2097,17 @@ fn open_entry_at(app: &mut SolveApp, p: usize, e: usize, source: Option<String>)
         // Stable sorting retains the usual order for keys absent from the recorded list.
         // Condition evaluation uses its own indices and never changes these field positions.
         fields.sort_by_key(|(field, _)| order.iter().position(|key| key == &field.key).unwrap_or(usize::MAX));
+        // A list's item fields in their declared order too, in the new item and every item.
+        for (field, input) in fields.iter_mut() {
+            let Some(order) = entry.input_property_order.get(&format!("/properties/{}/items", field.key)) else { continue };
+            let rank = |f: &Field| order.iter().position(|key| key == &f.key).unwrap_or(usize::MAX);
+            if let Kind::List { item, .. } = &mut field.kind {
+                item.sort_by_key(|(f, _)| rank(f));
+            }
+            if let Input::List(rows) = input {
+                rows.iter_mut().for_each(|row| row.fields.sort_by_key(|(f, _)| rank(f)));
+            }
+        }
     }
     let opens = (entry.kind == solidcraft_engine::plugin::EntryKind::Importer).then(|| entry.extensions.clone());
     let saved = if opens.is_some() { remembered(app, &plugin.id, &entry.name).cloned() } else { None };
@@ -1871,7 +2126,7 @@ fn open_entry_at(app: &mut SolveApp, p: usize, e: usize, source: Option<String>)
     if let Some((Field { kind: Kind::Selection { accept, max, .. }, .. }, Input::Selection(picks))) =
         fields.as_mut().and_then(|f| f.iter_mut().find(|(field, _)| field.visible && field.enabled && matches!(field.kind, Kind::Selection { .. })))
     {
-        picks.extend(app.session.selection.iter().filter(|s| crate::dialogs::fits(*accept, s)).take(max.unwrap_or(usize::MAX)).cloned());
+        picks.extend(app.session.selection.iter().filter(|s| takes_pick(*accept, s)).take(max.unwrap_or(usize::MAX)).cloned());
         prefilled = !picks.is_empty();
     }
     let hook = entry.dialog_hook.then(|| HookState {
@@ -1885,6 +2140,7 @@ fn open_entry_at(app: &mut SolveApp, p: usize, e: usize, source: Option<String>)
         note: false,
     });
     let no_preview = !entry.offers_preview();
+    let diagram = entry.input_schema.get(solidcraft_engine::plugin::swatches::IMAGE_KEY).and_then(Value::as_str).map(str::to_owned);
     app.plugin_menu.dialogs.push(EntryDialog {
         id,
         label: command_title(&plugin, entry),
@@ -1922,6 +2178,7 @@ fn open_entry_at(app: &mut SolveApp, p: usize, e: usize, source: Option<String>)
         revalidated: false,
         picker_fields: Vec::new(),
         prefill_extra: None,
+        diagram,
         validation: Default::default(),
         #[cfg(test)]
         validation_gate: None,
@@ -2084,6 +2341,7 @@ fn input_value(field: &Field, input: &Input) -> Option<Value> {
                     .collect(),
             ))
         }
+        Input::List(rows) => Some(list_value(rows)),
         _ => scalar_value(field, input),
     }
 }
@@ -2336,7 +2594,8 @@ fn retain_edits(fields: &mut [(Field, Input)], previous: &[(Field, Input)]) {
             (Kind::Text { .. }, Kind::Text { .. }, Input::Text(_))
             | (Kind::Number { .. }, Kind::Number { .. }, Input::Typed(_))
             | (Kind::Integer { .. }, Kind::Integer { .. }, Input::Typed(_))
-            | (Kind::Selection { .. }, Kind::Selection { .. }, Input::Selection(_)) => Some(value.clone()),
+            | (Kind::Selection { .. }, Kind::Selection { .. }, Input::Selection(_))
+            | (Kind::List { .. }, Kind::List { .. }, Input::List(_)) => Some(value.clone()),
             _ => scalar_value(old, value).and_then(|v| default_input(field, &v)),
         };
         if let Some(value) = retained {
@@ -3183,6 +3442,34 @@ fn docked_card<'a>(
     Some((panel, drag_key, moved, docked))
 }
 
+/// The texture of an entry's diagram picture, once the package's artwork is loaded.
+fn diagram_texture(ctx: &egui::Context, plugin: &Listed, rel: &str) -> Option<egui::load::SizedTexture> {
+    let Some(artwork) = plugin.swatches.get() else {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        return None;
+    };
+    artwork.pictures.get(rel).map(|picture| picture.texture(ctx))
+}
+
+/// How tall an entry's diagram is drawn: the picture across the card's width, and at most three
+/// quarters of that width tall.
+fn diagram_height(texture: egui::load::SizedTexture) -> f32 {
+    let t = solidcraft_theme::Tokens::get();
+    let width = t.form_card_width - 2.0 * t.space_12;
+    (width * texture.size.y / texture.size.x.max(1.0)).min(t.form_card_width * 0.75)
+}
+
+/// The diagram picture as large as its band allows, centred, in its own proportions.
+fn paint_diagram(ui: &mut egui::Ui, texture: egui::load::SizedTexture, height: f32) {
+    let t = solidcraft_theme::Tokens::get();
+    let (band, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+    let band = band.shrink2(egui::vec2(t.space_12, 0.0));
+    let scale = (band.width() / texture.size.x.max(1.0)).min(band.height() / texture.size.y.max(1.0));
+    let rect = egui::Rect::from_center_size(band.center(), texture.size * scale);
+    ui.painter().image(texture.id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+    crate::scenario::publish_rect("plugin_dialog:diagram", rect);
+}
+
 /// Draw one dialog. Returns whether it stays open, whether Run was pressed, and a selection field
 /// that asks for the viewport's picks.
 fn show_dialog(app: &mut SolveApp, ctx: &egui::Context, dialog: &mut EntryDialog, docked: bool) -> (bool, bool, Claim) {
@@ -3244,6 +3531,7 @@ fn show_dialog(app: &mut SolveApp, ctx: &egui::Context, dialog: &mut EntryDialog
     };
     let window_id = dialog_window_id(dialog, app.preferences.plugin_remember_dialog_position);
     let docked_card = docked.then(|| docked_card(app, ctx, window_id, &title)).flatten();
+    let diagram = dialog.diagram.as_deref().and_then(|rel| diagram_texture(ctx, &dialog.plugin, rel));
     let mut draw = |ui: &mut egui::Ui| {
         if let Some(source) = &dialog.source {
             let name = dialog
@@ -3264,6 +3552,11 @@ fn show_dialog(app: &mut SolveApp, ctx: &egui::Context, dialog: &mut EntryDialog
             }
         }
         browse = body(app, ui, dialog, ready.as_ref().err(), &mut picker, &mut claim);
+        // Under the fields and scrolled with them, as built-in dialogs show their pictures: a
+        // short window keeps the fields in view.
+        if let Some(texture) = diagram {
+            paint_diagram(ui, texture, diagram_height(texture));
+        }
         if dialog.files_output {
             render(
                 ui,
@@ -3404,13 +3697,21 @@ fn follow_units(fields: &mut [(Field, Input)]) {
             *unit = value.or_else(|| field.layout.unit.clone());
         }
     }
+    for (_, input) in fields.iter_mut() {
+        if let Input::List(rows) = input {
+            rows.iter_mut().for_each(|row| follow_units(&mut row.fields));
+        }
+    }
 }
 
 /// Give each length field the design's units, which a length typed into it is read in.
 fn follow_length_units(fields: &mut [(Field, Input)], units: &str) {
     let (scale, _) = crate::prefs::unit_scale(units);
-    for (field, _) in fields.iter_mut() {
+    for (field, input) in fields.iter_mut() {
         field.length_scale = form_fields::is_length(field).then_some(scale);
+        if let Input::List(rows) = input {
+            rows.iter_mut().for_each(|row| follow_length_units(&mut row.fields, units));
+        }
     }
 }
 
@@ -3434,6 +3735,27 @@ fn run_field_messages(fields: &[(Field, Input)]) -> std::collections::BTreeMap<S
         }
     }
     messages
+}
+
+/// The lines under a field of an entry's dialog: its hint, its error, the folder note and its help link.
+fn field_notes(app: &SolveApp, ui: &mut egui::Ui, field: &Field, field_errors: &std::collections::BTreeMap<String, (String, bool)>) {
+    if let Some(hint) = &field.hint {
+        render(ui, [ToolField::status(&format!("hint:{}", field.key), hint)]);
+    }
+    if let Some((message, error)) = field_errors.get(&field.key) {
+        let row = format!("error:{}", field.key);
+        render(ui, [if *error { ToolField::error_status(&row, message) } else { ToolField::status(&row, message) }]);
+    }
+    if field.grant_read {
+        render(ui, [ToolField::content(&format!("folder_read_once:{}", field.key), Content::Note(tr!(app, "ui.plugin_dialog_folder_read_once")))]);
+    }
+    if let Some(url) = field.layout.help.as_deref() {
+        render(
+            ui,
+            [ToolField::content(&format!("help:{}", field.key), Content::Link { label: tr!(app, "ui.plugin_dialog_help"), url })
+                .target(&format!("plugin_dialog:help:{}", field.key))],
+        );
+    }
 }
 
 fn body(
@@ -3482,89 +3804,132 @@ fn body(
             follow_units(fields);
             follow_length_units(fields, &app.session.doc.units);
             ui.add_enabled_ui(editable, |ui| {
+                // A field Run would refuse is drawn even when it is folded away, so its problem is never hidden.
+                let refused =
+                    |field: &Field, input: &Input| field_errors.contains_key(&field.key) || params(&[(field.clone(), input.clone())]).is_err();
+                // The headings of the sections a refused field is in, drawn even under a folded parent
+                // so the field shows under its own heading.
+                let mut shown = std::collections::BTreeSet::new();
+                let mut sections: Vec<(u64, usize)> = Vec::new();
+                for (index, (field, input)) in fields.iter().enumerate() {
+                    match field.layout.section.as_deref() {
+                        Some(title) if field.layout.collapsible && !title.is_empty() => {
+                            let level = field.layout.section_level;
+                            sections.retain(|&(outer, _)| outer < level);
+                            sections.push((level, index));
+                        }
+                        Some(_) => sections.clear(),
+                        None => {}
+                    }
+                    // A refused heading field shows under its own heading too.
+                    if field.visible && refused(field, input) {
+                        shown.extend(sections.iter().map(|&(_, heading)| heading));
+                    }
+                }
                 let mut picks = 0;
-                // Whether the fields under the last collapsible heading are folded away.
-                let mut folded = false;
-                for (field, input) in fields.iter_mut() {
+                // The level of the folded section the fields are in: its deeper sections fold with it.
+                let mut folded: Option<u64> = None;
+                // The level of the section the fields are in, which sets them in with its heading.
+                let mut depth = 1;
+                for (index, (field, input)) in fields.iter_mut().enumerate() {
                     let pick_index = picks;
-                    // A heading ends the previous section even while a condition hides it.
+                    // A divider or a fixed heading ends every section.
+                    let level = if field.layout.collapsible { field.layout.section_level } else { 1 };
+                    // A heading ends the sections of its level and deeper, even while a condition
+                    // hides it; one deeper than a folded section is folded away with it.
+                    if field.layout.section.is_some() && folded.is_none_or(|f| level <= f) {
+                        folded = None;
+                    }
+                    // A hidden checkbox heading's section stays folded while it is unticked.
+                    if !field.visible && folded.is_none() && field.layout.section_check && matches!(input, Input::Boolean(false)) {
+                        folded = Some(level);
+                    }
                     if let Some(title) = field.layout.section.as_deref() {
-                        folded = false;
-                        // The heading itself hides with its field.
-                        if field.visible && title.is_empty() {
-                            render(ui, [ToolField::content(&format!("plugin_dialog:{}", field.key), Content::Divider)]);
-                        } else if field.visible && field.layout.collapsible {
-                            let mut open = true;
-                            render(
-                                ui,
-                                [ToolField::content(
-                                    &format!("section:{}", field.key),
-                                    Content::Disclosure { label: title, default_open: true, expanded: &mut open },
-                                )],
-                            );
-                            folded = !open;
-                        } else if field.visible {
-                            render(ui, [ToolField::content(&format!("section:{}", field.key), Content::Heading(title))]);
+                        depth = if title.is_empty() { 1 } else { level };
+                    }
+                    // The heading itself hides with its field.
+                    if let Some(title) = field.layout.section.as_deref()
+                        && (folded.is_none() || shown.contains(&index))
+                        && field.visible
+                    {
+                        // A checkbox heading stands for its field, which has no row of its own.
+                        let mut heads = false;
+                        // A deeper section's heading is set in under its parent's.
+                        in_section(ui, depth, |ui| {
+                            if title.is_empty() {
+                                render(ui, [ToolField::content(&format!("plugin_dialog:{}", field.key), Content::Divider)]);
+                            } else if field.layout.collapsible {
+                                let default_open = !field.layout.section_folded;
+                                let mut open = default_open;
+                                // Each opening starts from the declared default: a window whose position is
+                                // remembered keeps its id from one opening to the next.
+                                let key = format!("section:{id}:{}", field.key);
+                                if let (true, Input::Boolean(checked)) = (field.layout.section_check, &mut *input) {
+                                    let before = *checked;
+                                    let tip = field.tip.as_deref();
+                                    ui.add_enabled_ui(field.enabled, |ui| {
+                                        let heading = ToolField::content(
+                                            &key,
+                                            Content::CheckedDisclosure { label: title, default_open, checked, expanded: &mut open },
+                                        );
+                                        render(ui, [if let Some(tip) = tip { heading.with_help(tip) } else { heading }]);
+                                    });
+                                    field.edited |= *checked != before;
+                                    heads = true;
+                                } else {
+                                    render(ui, [ToolField::content(&key, Content::Disclosure { label: title, default_open, expanded: &mut open })]);
+                                }
+                                // A heading drawn under a folded parent leaves its fields folded with it.
+                                folded = folded.or((!open).then_some(level));
+                            } else {
+                                render(ui, [ToolField::content(&format!("section:{}", field.key), Content::Heading(title))]);
+                            }
+                        });
+                        if heads {
+                            // The field has no row of its own, but keeps the lines under it.
+                            in_section(ui, depth, |ui| field_notes(app, ui, field, &field_errors));
+                            continue;
                         }
                     }
-                    // A folded field that Run would refuse is still drawn, so its problem is never hidden.
-                    let refused = || field_errors.contains_key(&field.key) || params(&[(field.clone(), input.clone())]).is_err();
-                    if !field.visible || (folded && !refused()) {
+                    if !field.visible || (folded.is_some() && !refused(field, input)) {
                         if matches!(input, Input::Selection(_)) {
                             picks += 1;
                         }
                         continue;
                     }
-                    let before = input.clone();
-                    let mut row_edited = false;
-                    // A preview error can appear above the row during an edit. Keep its widget
-                    // identity tied to the dialog and schema key throughout the edit or drag.
-                    let scope = egui::UiBuilder::new().scope_id(egui::Id::unique(("plugin_dialog_field", id, &field.key)));
-                    ui.scope_builder(scope, |ui| {
-                        if !field.enabled {
-                            ui.disable();
-                        }
-                        if let Input::Selection(items) = input {
-                            let slot = picker.as_ref().and_then(|_| dialog.picker_fields.iter().position(|key| key == &field.key));
-                            let mut idle = None;
-                            let (index, target) = if let Some(index) = slot { (index, &mut *picker) } else { (pick_index, &mut idle) };
-                            selection_row(app, ui, id, index, field, items, target, claim);
-                        } else {
-                            let (browsed, edited) = form_fields::field_row(app, ui, plugin, field, input);
-                            row_edited |= edited;
-                            if browsed {
-                                browse = Some(field.key.clone());
+                    // The row and the lines under it are set in with their section's heading.
+                    in_section(ui, depth, |ui| {
+                        let before = input.clone();
+                        let mut row_edited = false;
+                        // A preview error can appear above the row during an edit. Keep its widget
+                        // identity tied to the dialog and schema key throughout the edit or drag.
+                        let scope = egui::UiBuilder::new().scope_id(egui::Id::unique(("plugin_dialog_field", id, &field.key)));
+                        ui.scope_builder(scope, |ui| {
+                            if !field.enabled {
+                                ui.disable();
                             }
+                            if let Input::Selection(items) = input {
+                                let slot = picker.as_ref().and_then(|_| dialog.picker_fields.iter().position(|key| key == &field.key));
+                                let mut idle = None;
+                                let (index, target) = if let Some(index) = slot { (index, &mut *picker) } else { (pick_index, &mut idle) };
+                                selection_row(app, ui, id, index, field, items, target, claim);
+                            } else if let Input::List(rows) = input {
+                                row_edited |= list_rows(app, ui, plugin, id, field, rows);
+                            } else {
+                                let (browsed, edited) = form_fields::field_row(app, ui, plugin, field, input);
+                                row_edited |= edited;
+                                if browsed {
+                                    browse = Some(field.key.clone());
+                                }
+                            }
+                        });
+                        field.edited |= row_edited || *input != before;
+                        field.folder_chosen |= row_edited || *input != before;
+                        if matches!(input, Input::Selection(_)) {
+                            picks += 1;
                         }
+                        field_notes(app, ui, field, &field_errors);
                     });
-                    field.edited |= row_edited || *input != before;
-                    field.folder_chosen |= row_edited || *input != before;
-                    if matches!(input, Input::Selection(_)) {
-                        picks += 1;
-                    }
-                    if let Some(hint) = &field.hint {
-                        render(ui, [ToolField::status(&format!("hint:{}", field.key), hint)]);
-                    }
-                    if let Some((message, error)) = field_errors.get(&field.key) {
-                        let row = format!("error:{}", field.key);
-                        render(ui, [if *error { ToolField::error_status(&row, message) } else { ToolField::status(&row, message) }]);
-                    }
-                    if field.grant_read {
-                        render(
-                            ui,
-                            [ToolField::content(
-                                &format!("folder_read_once:{}", field.key),
-                                Content::Note(tr!(app, "ui.plugin_dialog_folder_read_once")),
-                            )],
-                        );
-                    }
-                    if let Some(url) = field.layout.help.as_deref() {
-                        render(
-                            ui,
-                            [ToolField::content(&format!("help:{}", field.key), Content::Link { label: tr!(app, "ui.plugin_dialog_help"), url })
-                                .target(&format!("plugin_dialog:help:{}", field.key))],
-                        );
-                    }
                 }
             });
             refresh_conditions(fields);
@@ -3616,6 +3981,149 @@ fn body(
         );
     }
     browse
+}
+
+/// A list field: a box per item, folded until opened (an item added here opens), whose header
+/// drags it to another place. Open, it holds the item's fields and moves it up or down; its
+/// header's bin removes it. Add comes last: a dropdown of the kinds when the list names its
+/// items' kind field, else a button. Returns whether the list changed.
+fn list_rows(app: &SolveApp, ui: &mut egui::Ui, plugin: &Listed, id: u64, field: &Field, rows: &mut Vec<Row>) -> bool {
+    let Kind::List { item, min, max, title, kind } = &field.kind else { return false };
+    let mut changed = false;
+    render(ui, [ToolField::content(&format!("section:{}", field.key), Content::Heading(&field.label))]);
+    let drag = egui::Id::unique(("plugin_list_drag", id, &field.key));
+    let mut dragged: Option<u64> = ui.ctx().data(|d| d.get_temp(drag));
+    let mut cards = Vec::with_capacity(rows.len());
+    let (mut remove, mut moves) = (None, None);
+    let count = rows.len();
+    for (index, row) in rows.iter_mut().enumerate() {
+        let label = row_title(title.as_deref(), kind.as_deref(), index, row);
+        let (mut up, mut down, mut bin) = (false, false, false);
+        let target = format!("plugin_dialog:list:{}:{index}:remove", field.key);
+        let tip = tr!(app, "ui.plugin_list_remove");
+        let delete = (count > *min).then(|| ui_kit::CardDelete { tooltip: tip, target: &target, clicked: &mut bin });
+        let card = ui_kit::list_card(ui, ("plugin_list", id, &field.key, row.id), &label, row.added, delete, |ui| {
+            let mut edited = false;
+            for (inner, input) in row.fields.iter_mut().filter(|(f, _)| f.visible) {
+                let before = input.clone();
+                let scope = egui::UiBuilder::new().scope_id(egui::Id::unique(("plugin_list_field", id, row.id, &inner.key)));
+                ui.scope_builder(scope, |ui| {
+                    if !inner.enabled {
+                        ui.disable();
+                    }
+                    let (_, typed) = form_fields::field_row(app, ui, plugin, inner, input);
+                    inner.edited |= typed || *input != before;
+                    edited |= typed || *input != before;
+                });
+            }
+            let (to_up, to_down) = (format!("plugin_dialog:list:{}:{index}:up", field.key), format!("plugin_dialog:list:{}:{index}:down", field.key));
+            render(
+                ui,
+                [ToolField::control(
+                    &format!("list_move:{}:{}", field.key, row.id),
+                    crate::tool_form::Control::Actions {
+                        buttons: vec![
+                            (&to_up, tr!(app, "ui.plugin_list_up"), index > 0, &mut up),
+                            (&to_down, tr!(app, "ui.plugin_list_down"), index + 1 < count, &mut down),
+                        ],
+                    },
+                )],
+            );
+            edited
+        });
+        changed |= card.inner.unwrap_or(false);
+        if card.header.drag_started() {
+            dragged = Some(row.id);
+        }
+        if bin {
+            remove = Some(index);
+        } else if up {
+            moves = Some((index, index - 1));
+        } else if down {
+            moves = Some((index, index + 2));
+        }
+        cards.push(card.rect);
+    }
+    // A dragged box lands between the boxes the pointer is between, marked by a line there.
+    if let Some(row) = dragged
+        && let Some(from) = rows.iter().position(|r| r.id == row)
+    {
+        let pointer = ui.ctx().pointer_latest_pos();
+        let to = pointer.map(|p| ui_kit::drop_index(p.y, cards.iter().map(|r| r.center().y)));
+        if let (Some(to), Some(first), Some(last)) = (to, cards.first(), cards.last()) {
+            let gap = ui.spacing().item_spacing.y / 2.0;
+            let y = cards.get(to).map_or(last.bottom() + gap, |r| r.top() - gap);
+            ui_kit::insertion_line(ui.painter(), y, first.left(), first.right());
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if ui.input(|i| !i.pointer.any_down()) {
+            dragged = None;
+            if let Some(to) = to {
+                moves = Some((from, to));
+            }
+        }
+    }
+    ui.ctx().data_mut(|d| match dragged {
+        Some(row) => {
+            d.insert_temp(drag, row);
+        }
+        None => d.remove::<u64>(drag),
+    });
+    // `to` counts the gaps before the boxes as they stand, the moved one included.
+    if let Some((from, to)) = moves
+        && to != from
+        && to != from + 1
+    {
+        let row = rows.remove(from);
+        rows.insert(if to > from { to - 1 } else { to }, row);
+        changed = true;
+    }
+    if let Some(index) = remove {
+        rows.remove(index);
+        changed = true;
+    }
+    let room = max.is_none_or(|max| rows.len() < max);
+    let kinds = kind.as_ref().and_then(|key| {
+        let (choice, _) = item.iter().find(|(f, _)| &f.key == key)?;
+        let Kind::Choice { titles, .. } = &choice.kind else { return None };
+        Some((key, titles))
+    });
+    match kinds {
+        Some((key, titles)) => {
+            let mut options: Vec<&str> = vec![tr!(app, "ui.plugin_list_add_kind")];
+            options.extend(titles.iter().map(String::as_str));
+            let (mut chosen, mut picked) = (0, false);
+            render(
+                ui,
+                [ToolField::pick_choice(&format!("list_add:{}", field.key), tr!(app, "ui.plugin_list_add"), &mut chosen, &options, &mut picked)
+                    .enabled(room)
+                    .target(&format!("plugin_dialog:list:{}:add", field.key))],
+            );
+            if chosen > 0 {
+                let mut row = new_row(item, true);
+                if let Some((choice, input)) = row.fields.iter_mut().find(|(f, _)| &f.key == key) {
+                    *input = Input::Choice(Some(chosen - 1));
+                    choice.edited = true;
+                }
+                refresh_conditions(&mut row.fields);
+                rows.push(row);
+                changed = true;
+            }
+        }
+        None => {
+            let mut add = false;
+            render(
+                ui,
+                [ToolField::action(&format!("list_add:{}", field.key), tr!(app, "ui.plugin_list_add"), room, &mut add)
+                    .target(&format!("plugin_dialog:list:{}:add", field.key))],
+            );
+            if add {
+                rows.push(new_row(item, true));
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 /// Selection field `index` (among the dialog's selection fields), drawn by the native dialogs'
@@ -3672,3 +4180,7 @@ fn selection_row(
 #[cfg(test)]
 #[path = "plugin_menu_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "plugin_menu_list_tests.rs"]
+mod list_tests;
