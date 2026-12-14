@@ -4,6 +4,7 @@ use super::*;
 use crate::history_rows::{HistoryFeature, HistoryRows};
 use crate::semantic_content::FeatureDrag;
 use solidcraft_engine::doc::TimelineGroup;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Reveal {
@@ -218,6 +219,10 @@ pub(super) fn rows(app: &mut SolveApp, rows: &mut Rows<'_>, component: u64, path
             .filter_map(|(i, f)| (f.component == component && (compact || !matches!(f.kind, FeatureKind::Sketch { .. }))).then_some(i))
             .collect(),
     };
+    // A plugin's run is listed as the feature that made it, as in the timeline; what it made
+    // unfolds under it, read only.
+    let made = plugin_made(app, compact);
+    let indices: Vec<usize> = indices.into_iter().filter(|index| !made.parts.contains(index)).collect();
     let here = Here { component, path, scope: &scope, body_row: None };
     let mark = |app: &SolveApp, index: usize| {
         let id = app.session.doc.features.get(index).map(|f| f.id);
@@ -231,11 +236,15 @@ pub(super) fn rows(app: &mut SolveApp, rows: &mut Rows<'_>, component: u64, path
         for index in indices.into_iter().take_while(|&index| index < shown) {
             if window.builds() {
                 window.catch_up(rows.ui());
-                let _ = feature_row(app, rows, acts, &here, index, depth + 1, None, mark(app, index), None);
+                let fold = made.fold(app, index);
+                if feature_row(app, rows, acts, &here, index, depth + 1, fold, mark(app, index), None, None) {
+                    made.toggle(app, index);
+                }
                 window.catch_up(rows.ui());
             } else {
                 pass_over(app, rows, &here, index, &mut window, &mut key);
             }
+            made_rows(app, rows, acts, &here, &made, index, depth + 2, &mut window, &mut key, &mark, None);
         }
         window.catch_up(rows.ui());
         return;
@@ -316,15 +325,24 @@ pub(super) fn rows(app: &mut SolveApp, rows: &mut Rows<'_>, component: u64, path
         drops.push(DropSlot { y: window.top, ..drop });
         // The same fold as in the vertical History, so it stays open when the layout changes; a
         // row without sketches listed under it has none.
-        let fold = row.listed.iter().any(|listed| !listed.reference).then(|| is_open(app, &crate::timeline_left::sketches_key(row.feature), false));
+        let runs = made.fold(app, index);
+        let fold = runs.or_else(|| row.listed.iter().any(|listed| !listed.reference).then(|| is_open(app, &crate::timeline_left::sketches_key(row.feature), false)));
         if window.builds() {
             window.catch_up(rows.ui());
-            if feature_row(app, rows, acts, &here, index, depth + 1, fold, mark(app, index), Some(&mut dragged)) {
-                toggle(app, &crate::timeline_left::sketches_key(row.feature), false);
+            if feature_row(app, rows, acts, &here, index, depth + 1, fold, mark(app, index), Some(&mut dragged), None) {
+                if runs.is_some() {
+                    made.toggle(app, index);
+                } else {
+                    toggle(app, &crate::timeline_left::sketches_key(row.feature), false);
+                }
             }
             window.catch_up(rows.ui());
         } else {
             pass_over(app, rows, &here, index, &mut window, &mut key);
+        }
+        if runs.is_some() {
+            made_rows(app, rows, acts, &here, &made, index, depth + 2, &mut window, &mut key, &mark, None);
+            continue;
         }
         if fold != Some(true) {
             continue;
@@ -333,7 +351,7 @@ pub(super) fn rows(app: &mut SolveApp, rows: &mut Rows<'_>, component: u64, path
             let index = global(listed.index);
             if window.builds() {
                 window.catch_up(rows.ui());
-                let _ = feature_row(app, rows, acts, &here, index, depth + 2, None, mark(app, index), Some(&mut dragged));
+                let _ = feature_row(app, rows, acts, &here, index, depth + 2, None, mark(app, index), Some(&mut dragged), None);
                 window.catch_up(rows.ui());
             } else {
                 pass_over(app, rows, &here, index, &mut window, &mut key);
@@ -353,6 +371,91 @@ pub(super) fn rows(app: &mut SolveApp, rows: &mut Rows<'_>, component: u64, path
     }
     drag_marker(app, rows.ui(), &resp, &slots, marker);
     drag_rows(app, rows.ui(), &plan, drag_id, dragged, &drops, resp.rect.center().y);
+}
+
+/// What the plugin features' runs made, as indices into the design's features: listed under the
+/// feature that made them, not beside it. Sketches only in the history. Empty while the History
+/// shows what it hides.
+struct PluginMade {
+    by: HashMap<usize, Vec<usize>>,
+    parts: HashSet<usize>,
+}
+
+fn plugin_made(app: &SolveApp, compact: bool) -> PluginMade {
+    let doc = &app.session.doc;
+    let mut made = PluginMade { by: HashMap::new(), parts: HashSet::new() };
+    if app.tree.history_show_hidden {
+        return made;
+    }
+    let index_of: HashMap<u64, usize> = doc.features.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+    for (owner, run) in doc.plugin_features().filter_map(|f| Some((index_of.get(&f.id)?, f.plugin_run()?))) {
+        let mut parts: Vec<usize> = run.features.iter().filter_map(|id| index_of.get(id).copied()).collect();
+        made.parts.extend(&parts);
+        // A feature the run made of the plugin's own (a dial's feet) lists its own rows: they are
+        // not listed under the run as well.
+        let nested: HashSet<u64> = run
+            .features
+            .iter()
+            .filter_map(|id| doc.plugin_run(*id))
+            .flat_map(|inner| inner.features.iter().copied())
+            .collect();
+        parts.retain(|&i| !nested.contains(&doc.features[i].id));
+        parts.retain(|&i| compact || !matches!(doc.features[i].kind, FeatureKind::Sketch { .. }));
+        parts.sort_unstable();
+        made.by.insert(*owner, parts);
+    }
+    made
+}
+
+impl PluginMade {
+    fn key(app: &SolveApp, index: usize) -> String {
+        format!("plugin-made:{}", app.session.doc.features.get(index).map_or(0, |f| f.id))
+    }
+
+    /// The fold of a plugin feature's row that made something; closed until opened.
+    fn fold(&self, app: &SolveApp, index: usize) -> Option<bool> {
+        self.by.get(&index).filter(|parts| !parts.is_empty()).map(|_| is_open(app, &Self::key(app, index), false))
+    }
+
+    fn toggle(&self, app: &mut SolveApp, index: usize) {
+        toggle(app, &Self::key(app, index), false);
+    }
+}
+
+/// The rows a plugin feature's run made, under its open row: read only, they change when it runs
+/// again. A feature of the plugin's own the run made (a dial's feet) folds its own rows under it;
+/// it and they act on `top`, the feature the rows are under (by default the one at `index`).
+#[allow(clippy::too_many_arguments)]
+fn made_rows(
+    app: &mut SolveApp,
+    rows: &mut Rows<'_>,
+    acts: &mut Actions,
+    here: &Here,
+    made: &PluginMade,
+    index: usize,
+    depth: usize,
+    window: &mut Window,
+    key: &mut String,
+    mark: &dyn Fn(&SolveApp, usize) -> Mark,
+    top: Option<u64>,
+) {
+    if made.fold(app, index) != Some(true) {
+        return;
+    }
+    let owner = top.or_else(|| app.session.doc.features.get(index).map(|f| f.id));
+    for &part in &made.by[&index] {
+        if window.builds() {
+            window.catch_up(rows.ui());
+            let fold = made.fold(app, part);
+            if feature_row(app, rows, acts, here, part, depth, fold, mark(app, part), None, owner) {
+                made.toggle(app, part);
+            }
+            window.catch_up(rows.ui());
+        } else {
+            pass_over(app, rows, here, part, window, key);
+        }
+        made_rows(app, rows, acts, here, made, part, depth + 1, window, key, mark, owner);
+    }
 }
 
 /// The Browser's model of the design as it is now: `None` while it is missing or made for
@@ -491,7 +594,8 @@ pub(super) fn body_rows(
         };
         let Some(index) = position else { continue };
         let mark = if from_view.contains(&Some(*id)) { Mark::Here } else { Mark::None };
-        let _ = feature_row(app, rows, acts, &here, index, depth, None, mark, None);
+        let owner = app.session.doc.plugin_owner(*id);
+        let _ = feature_row(app, rows, acts, &here, index, depth, None, mark, None, owner);
     }
 }
 
@@ -716,7 +820,8 @@ fn search_rows(app: &mut SolveApp, rows: &mut Rows<'_>, component: u64, path: &[
     for index in indices {
         if window.builds() {
             window.catch_up(rows.ui());
-            let _ = feature_row(app, rows, acts, &here, index, depth + 1, None, Mark::None, None);
+            let owner = app.session.doc.features.get(index).and_then(|f| app.session.doc.plugin_owner(f.id));
+            let _ = feature_row(app, rows, acts, &here, index, depth + 1, None, Mark::None, None, owner);
             window.catch_up(rows.ui());
         } else {
             pass_over(app, rows, &here, index, &mut window, &mut order_key);
@@ -737,6 +842,7 @@ fn feature_row(
     fold: Option<bool>,
     mark: Mark,
     drag: Option<&mut Option<FeatureDrag>>,
+    owner: Option<u64>,
 ) -> bool {
     let Some(feature) = app.session.doc.features.get(index) else { return false };
     #[cfg(test)]
@@ -761,7 +867,8 @@ fn feature_row(
     app.tree.remember(&order_key);
     // The sketch button names the sketch it opens (#20405).
     let sketch_tip = sketch.map(|s| crate::timeline::profile_sketch_tip(app, s.0).unwrap_or_else(|| "Edit Profile Sketch".to_string()));
-    let action = sketch_tip.as_deref().map(|tip| ("sketch", tip));
+    // A row a plugin's run made opens nothing of its own: its feature's row is where it changes.
+    let action = sketch_tip.as_deref().filter(|_| owner.is_none()).map(|tip| ("sketch", tip));
     // A sketch row has the eye its Sketches folder row has. A construction plane, axis or point has
     // its own visibility in the design Origin. A feature's eye shows and hides the bodies it made
     // (#5099); a component listed on its own stands for all of its placements.
@@ -785,7 +892,8 @@ fn feature_row(
         .then(|| app.session.model.state().sketch(id).map(crate::sketch_state::SketchState::of))
         .flatten();
     // A body transfer says what it moves and from where to where (#26732).
-    let state_tip = sketch_state.map(crate::sketch_state::SketchState::text).or(transfer_tip);
+    let made_tip = owner.and_then(|owner| app.session.doc.feature(owner)).map(|f| format!("Made by {}: edit it to change this", f.name));
+    let state_tip = sketch_state.map(crate::sketch_state::SketchState::text).or(transfer_tip).or(made_tip);
     let ink = is_sketch.then(|| crate::sketch_state::icon_ink(app, id, sketch_state, &Tokens::get())).flatten();
     // A cut feature has a dashed outline until Paste moves it.
     let cut = app.cut.features.contains(&id);
@@ -801,7 +909,7 @@ fn feature_row(
             tip: state_tip.as_deref(),
             label: &label,
             name: true,
-            rename: true,
+            rename: owner.is_none(),
             selected,
             emphasis: app.tree.search.hits().filter(|h| h.feature_ids(path).is_some_and(|ids| ids.contains(&id))).and_then(|h| h.span(&label)),
             dim: dim || (!is_sketch && eye == Some(false)),
@@ -838,7 +946,10 @@ fn feature_row(
         }
         acknowledge_reveals(app, rows.ui(), path, id, rect);
     }
-    if r.slow_rename {
+    // A click on a row a plugin's run made picks, edits or opens the menu of the feature that made
+    // it; hovering it still lights its own geometry.
+    let (row_id, id) = (id, owner.unwrap_or(id));
+    if r.slow_rename && owner.is_none() {
         click_select(app, r.how.as_ref(), Some(Sel::Feature { id }));
         start_inline_rename(app, crate::context_menu::RenameWhat::Feature(id), r.name_at());
     } else if r.double {
@@ -855,7 +966,7 @@ fn feature_row(
     }
     inline_rename(app, rows.ui(), r.name_at(), &label);
     if r.hovered {
-        acts.hover_feature = Some(id);
+        acts.hover_feature = Some(row_id);
         acts.hovered = true;
     }
     if let Some(at) = r.secondary {
@@ -1088,6 +1199,60 @@ mod tests {
         assert_eq!(h.app.session.visibility.hidden_bodies, ["Plate"]);
         h.step(&json!({"click":{"handle":"eye:Box1"}})).unwrap();
         assert!(h.app.session.visibility.hidden_bodies.is_empty());
+    }
+
+    /// What a plugin's run made is listed under the feature that made it, as in the timeline:
+    /// folded away, then unfolded one level in, where a click picks the feature that made it.
+    #[test]
+    fn a_plugin_features_rows_fold_under_it_read_only() {
+        use solidcraft_engine::doc::{FeatureKind, PluginRun};
+        let mut h = Harness::new();
+        let made: Vec<u64> = [("solid.box", json!({"length":10,"width":10,"height":10,"body_name":"Plate","name":"Blank"})),
+            ("solid.cylinder", json!({"diameter":4,"height":12,"operation":"cut","targets":["Plate"],"name":"Bore"}))]
+            .into_iter()
+            .map(|(id, p)| h.app.run(id, p).unwrap()["feature"].as_u64().unwrap())
+            .collect();
+        let run = PluginRun { plugin: "watch".into(), entry: "arbor".into(), features: made.clone(), ..Default::default() };
+        let owner = h.app.session.doc_mut().add_feature(FeatureKind::Plugin { run }, Some("Watch Arbor")).unwrap();
+        for cache in ["current", "none"] {
+            h.app.tree.history_show_hidden = false;
+            h.app.tree.expanded.remove(&format!("plugin-made:{owner}"));
+            assert_eq!(feature_rows(&mut h, cache), ["Features", "Watch Arbor"], "{cache}: folded under the feature that made them");
+            toggle(&mut h.app, &format!("plugin-made:{owner}"), false);
+            assert_eq!(feature_rows(&mut h, cache), ["Features", "Watch Arbor", "Blank", "Bore"], "{cache}: unfolded, one level in");
+            h.app.tree.history_show_hidden = true;
+            assert_eq!(feature_rows(&mut h, cache), ["Features", "Blank", "Bore", "Watch Arbor"], "{cache}: as the History shows hidden rows");
+        }
+        h.app.tree.history_show_hidden = false;
+        h.settle();
+        h.step(&json!({"click":{"handle": format!("row:browser-feature:c0:{}", made[1])}})).unwrap();
+        assert_eq!(h.app.session.selection, [Sel::Feature { id: owner }], "a click picks the feature that made the row");
+    }
+
+    /// A feature a run made of the plugin's own (a dial's feet) folds under the run with its own
+    /// rows under it, not under the run as well; it and they are read only, as the run's rows are.
+    #[test]
+    fn a_plugin_feature_made_by_a_run_folds_its_own_rows() {
+        use solidcraft_engine::doc::{FeatureKind, PluginRun};
+        let mut h = Harness::new();
+        let made: Vec<u64> = [("solid.box", json!({"length":10,"width":10,"height":10,"body_name":"Plate","name":"Blank"})),
+            ("solid.cylinder", json!({"diameter":4,"height":12,"operation":"cut","targets":["Plate"],"name":"Bore"}))]
+            .into_iter()
+            .map(|(id, p)| h.app.run(id, p).unwrap()["feature"].as_u64().unwrap())
+            .collect();
+        let run = |entry: &str, features: Vec<u64>| PluginRun { plugin: "watch".into(), entry: entry.into(), features, ..Default::default() };
+        let feet = h.app.session.doc_mut().add_feature(FeatureKind::Plugin { run: run("feet", vec![made[1]]) }, Some("Watch Feet")).unwrap();
+        let dial = h.app.session.doc_mut().add_feature(FeatureKind::Plugin { run: run("dial", vec![made[0], feet]) }, Some("Watch Dial")).unwrap();
+        assert_eq!(feature_rows(&mut h, "none"), ["Features", "Watch Dial"]);
+        toggle(&mut h.app, &format!("plugin-made:{dial}"), false);
+        assert_eq!(feature_rows(&mut h, "none"), ["Features", "Watch Dial", "Blank", "Watch Feet"], "the feet's own rows stay under them");
+        toggle(&mut h.app, &format!("plugin-made:{feet}"), false);
+        assert_eq!(feature_rows(&mut h, "none"), ["Features", "Watch Dial", "Blank", "Watch Feet", "Bore"]);
+        h.settle();
+        h.step(&json!({"click":{"handle": format!("row:browser-feature:c0:{feet}")}})).unwrap();
+        assert_eq!(h.app.session.selection, [Sel::Feature { id: dial }], "the feet pick the dial");
+        h.step(&json!({"click":{"handle": format!("row:browser-feature:c0:{}", made[1])}})).unwrap();
+        assert_eq!(h.app.session.selection, [Sel::Feature { id: dial }], "so do their rows");
     }
 
     /// A construction plane feature row has an eye to show and hide it in the viewport.

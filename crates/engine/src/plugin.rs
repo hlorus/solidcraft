@@ -121,6 +121,9 @@ pub struct AppState {
     pub panels: BTreeMap<String, PanelPackage>,
     /// Namespace of the component currently updating panel data.
     pub ui_caller: Option<String>,
+    /// The plugin whose entry is running: `plugin.feature` makes features of its entries alone
+    /// (a dial's feet), and needs no `plugin` group for them. Set by the host for that run.
+    pub(crate) running: Option<String>,
     pub grants: BTreeMap<String, Grants>,
     /// Adapter folder grants for the active call; runtime calls use the package's approved grants.
     pub file_grants: Vec<FileGrant>,
@@ -541,6 +544,11 @@ pub fn command_group(id: &str) -> Option<&'static str> {
     if id == "plugin.preview" {
         return None;
     }
+    // A feature of the plugin's own entries acts on the open design alone: `run_command` refuses
+    // another plugin's.
+    if id == "plugin.feature" {
+        return None;
+    }
     // Closing a design blanks the host session and drops its path, like `doc.new`.
     if id == "document.close" {
         return Some("doc");
@@ -791,6 +799,82 @@ fn update_dialog_with_schema(
     }
 }
 
+/// Runs `entry` of the installed plugin `id`, from the package `approval` names (omitted: the one
+/// installed), with the same grants, limits and transaction as `plugin.run`. Returns the package's
+/// approval and version with the run's result. A plugin feature runs its entry again through this.
+/// An installed plugin's run, as [`run_installed`] gives it: the package's approval and version,
+/// the entry's title and its result.
+pub(crate) struct InstalledRun {
+    pub approval: String,
+    pub version: String,
+    pub title: String,
+    pub result: crate::schema::plugin::RunResult,
+}
+
+/// Runs `entry` of the installed plugin `id` with `params`, given as a feature keeps them: a
+/// string where the entry's schema asks for a number is an expression, worked out against the
+/// design's parameters first.
+pub(crate) fn run_installed(
+    session: &mut Session,
+    id: &str,
+    entry: &str,
+    params: &serde_json::Value,
+    approval: Option<&str>,
+) -> Result<InstalledRun> {
+    if !valid_id(id) {
+        return Err(error("invalid plugin id"));
+    }
+    let folder = import::package_folders(session).remove(id).ok_or_else(|| error(format!("plugin `{id}` is not installed")))?;
+    // a folder removed since this session last listed the plugins: say so, not the file error
+    let package = with_installed(session, &folder, || read_package(&folder))
+        .map_err(|e| if Path::new(&folder).is_dir() { e } else { error(format!("plugin `{id}` is not installed")) })?;
+    if approval.is_some_and(|approval| approval != package.approval) {
+        return Err(error(format!("plugin `{id}` is not the package this feature ran from: review it and run the feature again")));
+    }
+    let (approval, version) = (package.approval.clone(), package.manifest.version.clone());
+    let schema = package.manifest.runtime.as_ref().and_then(|r| r.entries.iter().find(|e| e.name == entry)).map(|e| e.input_schema.clone());
+    let schema = schema.unwrap_or(Value::Null);
+    let title = schema.get("title").and_then(Value::as_str).filter(|t| !t.trim().is_empty()).unwrap_or(entry).to_string();
+    let params = with_values(&session.doc, &schema, params, "")?;
+    let result = run(session, package, entry, &params)?;
+    Ok(InstalledRun { approval, version, title, result })
+}
+
+/// `params` with each string the schema types `number` or `integer` replaced by its value, an
+/// expression of the design's parameters: a length (`unit` mm) in mm, an angle (`unit` deg) in
+/// degrees, an integer rounded.
+fn with_values(doc: &solidcraft_doc::Document, schema: &Value, params: &Value, at: &str) -> Result<Value> {
+    use solidcraft_doc::expr::Kind;
+    let ty = schema.get("type").and_then(Value::as_str);
+    Ok(match (params, ty) {
+        (Value::String(e), Some(ty @ ("number" | "integer"))) => {
+            let unit = ["unit", "x-unit", "units"].iter().find_map(|k| schema.get(*k).and_then(Value::as_str)).unwrap_or("");
+            let kind = match unit {
+                "mm" => Kind::Length,
+                "deg" | "°" => Kind::Angle,
+                _ => Kind::Unitless,
+            };
+            let v = doc.eval(e, kind).map_err(|why| error(format!("`{at}`: {why}")))?;
+            let v = if kind == Kind::Angle { v.to_degrees() } else { v };
+            if ty == "integer" { json!(v.round() as i64) } else { json!(v) }
+        }
+        (Value::Object(o), _) => {
+            let props = schema.get("properties");
+            let mut out = serde_json::Map::new();
+            for (k, v) in o {
+                let field = if at.is_empty() { k.clone() } else { format!("{at}.{k}") };
+                out.insert(k.clone(), with_values(doc, props.and_then(|p| p.get(k)).unwrap_or(&Value::Null), v, &field)?);
+            }
+            Value::Object(out)
+        }
+        (Value::Array(a), _) => {
+            let items = schema.get("items").unwrap_or(&Value::Null);
+            Value::Array(a.iter().enumerate().map(|(i, v)| with_values(doc, items, v, &format!("{at}[{i}]"))).collect::<Result<_>>()?)
+        }
+        (v, _) => v.clone(),
+    })
+}
+
 /// Runs `entry` of `package`. A failure starts with the plugin's name.
 pub fn run(session: &mut Session, package: Package, entry: &str, params: &serde_json::Value) -> Result<crate::schema::plugin::RunResult> {
     run_with_ui_event(session, package, entry, params, None)
@@ -872,6 +956,7 @@ pub fn run_workspace_hook(
                     param_warnings: vec![],
                     messages: vec![],
                     usage: None,
+                    feature: None,
                 },
                 PanelUpdates { plugin, approval, ..Default::default() },
             ));
@@ -998,6 +1083,7 @@ fn run_package(
         panels::register_package(&mut scratch, &package)?;
         scratch.plugin_state.workspace_hook = read_only;
         scratch.plugin_state.ui_caller = Some(package.manifest.id.clone());
+        scratch.plugin_state.running = Some(package.manifest.id.clone());
         scratch.plugin_state.file_grants = grants.folders;
         scratch.plugin_state.user.user_storage_caller =
             package.manifest.granted_capabilities().iter().any(|c| c.starts_with("user-storage@")).then(|| package.manifest.id.clone());
@@ -1041,6 +1127,7 @@ fn run_package(
             param_warnings: vec![],
             messages: host.messages,
             usage: host.usage,
+            feature: None,
         })
     }
     #[cfg(not(all(feature = "plugins", any(target_arch = "x86_64", target_arch = "aarch64"))))]
@@ -1270,6 +1357,14 @@ impl PluginHost for SolidCraftHost {
         }
         if catalog_command(name).is_none() {
             return Err(HostError::PermissionDenied { permission: format!("command {name} is not granted") });
+        }
+        // A plugin makes new features of its own entries (a dial and its feet), no other plugin's.
+        if name == "plugin.feature"
+            && (self.session.plugin_state.running.is_none()
+                || params.get("plugin").and_then(Value::as_str) != self.session.plugin_state.running.as_deref()
+                || params.get("replace").is_some_and(|r| !r.is_null()))
+        {
+            return Err(HostError::PermissionDenied { permission: format!("command {name}: only new features of the plugin's own entries") });
         }
         let group = command_group(name);
         if let Some(group) = group

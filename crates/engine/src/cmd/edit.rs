@@ -746,6 +746,16 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, why));
     }
     ids.extend(s.doc.features.iter().filter(|f| contents.contains(&f.id)).map(|f| f.id));
+    // A feature a plugin made goes with what its run made: its features, joints and components.
+    let mut joints = joints;
+    let mut made_components = Vec::new();
+    for id in ids.clone() {
+        if let Some(run) = s.doc.plugin_run(id) {
+            ids.extend(run.features.iter().copied().filter(|f| !ids.contains(f)).collect::<Vec<_>>());
+            joints.extend(run.joints.iter().copied().filter(|j| !joints.contains(j)).collect::<Vec<_>>());
+            made_components.extend(run.components.iter().copied());
+        }
+    }
     // Features that work now; any of them failing after the delete is reported (a later
     // feature that names a deleted body, #267).
     let worked = super::working_features(s);
@@ -783,6 +793,13 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     }
     for jid in cleanup_capture_position_bases(s.doc_mut(), &removed_capture_joints) {
         s.pending_joint_bases.remove(&jid);
+    }
+    if !made_components.is_empty() {
+        let live: std::collections::BTreeSet<u64> = s.doc.components.iter().map(|c| c.id).collect();
+        let made: std::collections::BTreeSet<u64> = made_components.into_iter().filter(|c| live.contains(c)).collect();
+        if !made.is_empty() {
+            s.doc_mut().remove_component_trees(&made)?;
+        }
     }
     if !folders.is_empty() {
         s.doc_mut().timeline_groups.retain(|group| !folders.contains(&group.id));

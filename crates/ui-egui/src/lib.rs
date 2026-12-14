@@ -4420,6 +4420,13 @@ impl SolveApp {
             self.edit_sketch(id);
             return;
         }
+        // A feature a plugin made: its entry's form again, filled with the input it ran with.
+        if matches!(f.kind, FeatureKind::Plugin { .. }) {
+            if let Err(error) = crate::plugin_menu::edit_plugin_feature(self, id) {
+                self.set_status(error, true);
+            }
+            return;
+        }
         // Nothing here knows what it holds: it says so, and waits for the build that does.
         if let FeatureKind::NewerFileFeature { raw } = &f.kind {
             let why = raw.why();
