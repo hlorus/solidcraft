@@ -778,8 +778,9 @@ is drawn: input checks, tool schemas and the values the plugin receives stay the
   `"x-solidcraft-sections": "collapsible"` is set nests its section: a whole number from 1 (the
   default, a top section) to 4. A section holds the deeper sections after it, down to the next
   heading of its level or above (or a divider, which ends every section); folding or unticking it
-  folds them away, headings and all. A deeper section's heading is set in under its parent's and
-  folds on its own; give it its own title, not its parent's again.
+  folds them away, headings and all. A deeper section, its heading and its fields, is set in under
+  its parent's with a thin rule down its left, and folds on its own; give it its own title, not its
+  parent's again.
 - `x-solidcraft-unit-from` on a number field names a string choice in the same schema. The
   choice's current value (for example `mm` or `in`) is drawn after the number instead of `unit`.
 - A number field whose `unit` is `"mm"` (without `x-solidcraft-unit-from`) is a length, drawn as
