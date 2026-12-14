@@ -3787,8 +3787,11 @@ fn body(
                             sections.push((level, index));
                         }
                         Some(_) => sections.clear(),
-                        None if field.visible && refused(field, input) => shown.extend(sections.iter().map(|&(_, heading)| heading)),
                         None => {}
+                    }
+                    // A refused heading field shows under its own heading too.
+                    if field.visible && refused(field, input) {
+                        shown.extend(sections.iter().map(|&(_, heading)| heading));
                     }
                 }
                 let mut picks = 0;

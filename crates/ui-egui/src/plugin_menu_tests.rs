@@ -1206,6 +1206,14 @@ fn a_deeper_section_folds_with_the_section_it_is_in() {
     assert!(crate::scenario::handle_at("plugin_dialog:field:b_count").is_none(), "and so do the parent's fields");
     set_angle(&mut h, Input::Number(10.0));
     assert!(crate::scenario::handle_at("dialog:section:Beam").is_none(), "fixing it folds the heading away again");
+
+    // So is a refused field that is a sub-section's heading field.
+    let fields = h.app.plugin_menu.dialogs.last_mut().unwrap().fields.as_mut().unwrap();
+    fields.iter_mut().find(|(f, _)| f.key == "c_beam").unwrap().1 = Input::Typed("wide".into());
+    h.frames(3);
+    assert!(crate::scenario::handle_at("plugin_dialog:field:c_beam").is_some(), "a refused heading field is still drawn");
+    assert!(crate::scenario::handle_at("dialog:section:Beam").is_some(), "under its own heading");
+    assert!(crate::scenario::handle_at("plugin_dialog:field:d_angle").is_none(), "its section's other fields stay folded");
 }
 
 #[test]
