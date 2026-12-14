@@ -698,7 +698,7 @@ themselves; to show words instead, list the options as `oneOf`, each `{"const": 
 
 ### Headings, folding sections, units and help links
 
-A long dialog can be grouped and explained with six annotations. They change only how the dialog
+A long dialog can be grouped and explained with seven annotations. They change only how the dialog
 is drawn: input checks, tool schemas and the values the plugin receives stay the same.
 
 ```json
@@ -711,7 +711,9 @@ is drawn: input checks, tool schemas and the values the plugin receives stay the
                 "x-solidcraft-section-open": false},
     "plinth": {"type": "boolean", "title": "Plinth", "default": false, "x-solidcraft-section": "Plinth",
                "x-solidcraft-section-check": true},
-    "plinth_height": {"type": "number", "title": "Height", "default": 80}
+    "plinth_height": {"type": "number", "title": "Height", "default": 80},
+    "plinth_feet": {"type": "integer", "title": "Feet", "default": 4, "x-solidcraft-section": "Feet",
+                    "x-solidcraft-section-level": 2}
   }}
 ```
 
@@ -730,6 +732,12 @@ is drawn: input checks, tool schemas and the values the plugin receives stay the
   heading instead of as a row of its own, for a section that switches a part of the command on.
   While it is unticked the section stays folded and its heading does not open it; ticking it opens
   the section. Its fields keep their values and are still sent either way.
+- `x-solidcraft-section-level` on a field with a non-empty `x-solidcraft-section` when
+  `"x-solidcraft-sections": "collapsible"` is set nests its section: a whole number from 1 (the
+  default, a top section) to 4. A section holds the deeper sections after it, down to the next
+  heading of its level or above (or a divider, which ends every section); folding or unticking it
+  folds them away, headings and all. A deeper section's heading is set in under its parent's and
+  folds on its own; give it its own title, not its parent's again.
 - `x-solidcraft-unit-from` on a number field names a string choice in the same schema. The
   choice's current value (for example `mm` or `in`) is drawn after the number instead of `unit`.
 - `x-solidcraft-help` on a field adds a "More about this field" link under it, opening the page
@@ -740,6 +748,7 @@ The manifest is refused when a heading is not text or is longer than 80 characte
 `x-solidcraft-sections` is anything but `"collapsible"`, when `x-solidcraft-section-open` is not a
 boolean or is not on a non-empty `x-solidcraft-section` field of a collapsible schema, when
 `x-solidcraft-section-check` is not a boolean or is not on such a field that is itself a boolean, when
+`x-solidcraft-section-level` is not a whole number from 1 to 4 on such a field, when
 `x-solidcraft-unit-from` is not on a number field naming another field that is a string choice, or
 when a help link is not an https URL with a domain name.
 
