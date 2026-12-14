@@ -86,4 +86,4 @@ jobs:
       - name: Plugin dialog, form field and interface dialog tests
         env:
           RUST_MIN_STACK: "8388608"
-        run: $(cat test-bin.txt) plugin form_fields dialogs_interface
+        run: $(cat test-bin.txt) plugin form_fields dialogs_interface shaft_spline
