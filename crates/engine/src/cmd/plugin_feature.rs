@@ -64,11 +64,11 @@ fn made(before: &Items, doc: &Document) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
 
 /// The marker as the feature it stands before (`Some(None)`: after the last one, `None`: no
 /// marker), so it can be put back after features before it were removed or added.
-fn marker_anchor(doc: &Document) -> Option<Option<u64>> {
+pub(crate) fn marker_anchor(doc: &Document) -> Option<Option<u64>> {
     doc.marker.map(|m| doc.features.get(m).map(|f| f.id))
 }
 
-fn restore_marker(doc: &mut Document, anchor: Option<Option<u64>>) {
+pub(crate) fn restore_marker(doc: &mut Document, anchor: Option<Option<u64>>) {
     doc.marker = match anchor {
         None => None,
         Some(Some(id)) => doc.features.iter().position(|f| f.id == id),
@@ -90,7 +90,7 @@ fn run_at(s: &mut Session, run: &PluginRun, slot: Option<usize>) -> Result<(plug
 }
 
 /// What a feature's last run made: its features' ids and kinds, in timeline order.
-type Previous = Vec<(u64, Discriminant<FeatureKind>)>;
+pub(crate) type Previous = Vec<(u64, Discriminant<FeatureKind>)>;
 
 /// Remove what the feature `id` a plugin made, made; returns where its output starts (right
 /// after the row) and what it was.
@@ -119,7 +119,7 @@ fn clear(s: &mut Session, id: u64) -> Result<(usize, Previous)> {
 /// Give a run's features the ids the last run's features had, in order, when there are as many of
 /// the same kinds: features made on the output name its faces and edges by those ids
 /// (`F12:side`), and find them again. Returns the features' ids now.
-fn keep_ids(doc: &mut Document, previous: &Previous, features: Vec<u64>) -> Vec<u64> {
+pub(crate) fn keep_ids(doc: &mut Document, previous: &Previous, features: Vec<u64>) -> Vec<u64> {
     let kinds: Vec<Discriminant<FeatureKind>> = features.iter().filter_map(|id| doc.feature(*id)).map(|f| std::mem::discriminant(&f.kind)).collect();
     let same = kinds.len() == previous.len() && kinds.iter().zip(previous).all(|(k, (_, old))| k == old);
     if !same || previous.iter().any(|(old, _)| doc.feature(*old).is_some()) {

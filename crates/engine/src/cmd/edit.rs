@@ -746,12 +746,16 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, why));
     }
     ids.extend(s.doc.features.iter().filter(|f| contents.contains(&f.id)).map(|f| f.id));
-    // A feature a plugin made goes with what its run made: its features, joints and components.
+    // A feature a plugin made goes with what its run made: its features, joints and components;
+    // an interface placed against bodies with its holes.
     let mut joints = joints;
     let mut made_components = Vec::new();
     for id in ids.clone() {
+        if let Some(row) = s.doc.feature(id) {
+            let made = row.made_features().to_vec();
+            ids.extend(made.into_iter().filter(|f| !ids.contains(f)).collect::<Vec<_>>());
+        }
         if let Some(run) = s.doc.plugin_run(id) {
-            ids.extend(run.features.iter().copied().filter(|f| !ids.contains(f)).collect::<Vec<_>>());
             joints.extend(run.joints.iter().copied().filter(|j| !joints.contains(j)).collect::<Vec<_>>());
             made_components.extend(run.components.iter().copied());
         }
