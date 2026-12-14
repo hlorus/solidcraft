@@ -204,6 +204,8 @@ pub(crate) struct Layout {
     pub(crate) section_folded: bool,
     /// The field, a boolean, is drawn as a checkbox in its collapsible heading.
     pub(crate) section_check: bool,
+    /// How deep a collapsible section sits: 1 at the top, deeper ones fold with it.
+    pub(crate) section_level: u64,
     /// The choice field whose current value is this field's unit.
     pub(crate) unit_from: Option<String>,
     /// The field's own unit, drawn while that choice has nothing chosen.
@@ -213,7 +215,7 @@ pub(crate) struct Layout {
 }
 impl Layout {
     fn read(property: &Value, collapsible: bool) -> Self {
-        use craft_plugin::layout::{HELP, SECTION, SECTION_CHECK, SECTION_OPEN, UNIT_FROM, help_url};
+        use craft_plugin::layout::{HELP, SECTION, SECTION_CHECK, SECTION_LEVEL, SECTION_OPEN, UNIT_FROM, help_url};
         let text = |key: &str| property.get(key).and_then(Value::as_str).map(str::trim).map(str::to_owned);
         let section = text(SECTION);
         let collapsible = collapsible && section.as_ref().is_some_and(|s| !s.is_empty());
@@ -221,6 +223,7 @@ impl Layout {
             collapsible,
             section_folded: collapsible && property.get(SECTION_OPEN).and_then(Value::as_bool) == Some(false),
             section_check: collapsible && property.get(SECTION_CHECK).and_then(Value::as_bool) == Some(true),
+            section_level: if collapsible { property.get(SECTION_LEVEL).and_then(Value::as_u64).unwrap_or(1).max(1) } else { 1 },
             section,
             // A property name, matched exactly as the manifest check matched it.
             unit_from: property.get(UNIT_FROM).and_then(Value::as_str).map(str::to_owned),
@@ -413,6 +416,7 @@ const ANNOTATIONS: &[&str] = &[
     craft_plugin::layout::SECTION,
     craft_plugin::layout::SECTION_OPEN,
     craft_plugin::layout::SECTION_CHECK,
+    craft_plugin::layout::SECTION_LEVEL,
     craft_plugin::layout::UNIT_FROM,
     craft_plugin::layout::HELP,
 ];
@@ -730,6 +734,7 @@ fn selection_field(key: &str, p: &Map<String, Value>, required: bool) -> Option<
         "x-solidcraft-enabled-when",
         craft_plugin::layout::SECTION,
         craft_plugin::layout::SECTION_OPEN,
+        craft_plugin::layout::SECTION_LEVEL,
         craft_plugin::layout::HELP,
     ];
     if p.keys().any(|k| !KEYWORDS.contains(&k.as_str())) {
@@ -3725,46 +3730,62 @@ fn body(
             follow_length_units(fields, &app.session.doc.units);
             ui.add_enabled_ui(editable, |ui| {
                 let mut picks = 0;
-                // Whether the fields under the last collapsible heading are folded away.
-                let mut folded = false;
+                // The level of the folded section the fields are in: its deeper sections fold with it.
+                let mut folded: Option<u64> = None;
                 for (field, input) in fields.iter_mut() {
                     let pick_index = picks;
-                    // A heading ends the previous section even while a condition hides it.
-                    if let Some(title) = field.layout.section.as_deref() {
-                        folded = false;
-                        // The heading itself hides with its field.
-                        if field.visible && title.is_empty() {
-                            render(ui, [ToolField::content(&format!("plugin_dialog:{}", field.key), Content::Divider)]);
-                        } else if field.visible && field.layout.collapsible {
-                            let default_open = !field.layout.section_folded;
-                            let mut open = default_open;
-                            let key = format!("section:{}", field.key);
-                            if let (true, Input::Boolean(checked)) = (field.layout.section_check, &mut *input) {
-                                // The field is the heading's checkbox, so it has no row of its own.
-                                let before = *checked;
-                                let enabled = field.enabled;
-                                ui.add_enabled_ui(enabled, |ui| {
-                                    render(
-                                        ui,
-                                        [ToolField::content(
-                                            &key,
-                                            Content::CheckedDisclosure { label: title, default_open, checked, expanded: &mut open },
-                                        )],
-                                    );
-                                });
-                                field.edited |= *checked != before;
-                                folded = !open;
-                                continue;
+                    // A divider or a fixed heading ends every section.
+                    let level = if field.layout.collapsible { field.layout.section_level } else { 1 };
+                    // A heading ends the sections of its level and deeper, even while a condition
+                    // hides it; one deeper than a folded section is folded away with it.
+                    if field.layout.section.is_some() && folded.is_none_or(|f| level <= f) {
+                        folded = None;
+                    }
+                    // The heading itself hides with its field.
+                    if let Some(title) = field.layout.section.as_deref()
+                        && folded.is_none()
+                        && field.visible
+                    {
+                        // A checkbox heading stands for its field, which has no row of its own.
+                        let mut heads = false;
+                        // A deeper section's heading is set in under its parent's.
+                        let mut rect = ui.available_rect_before_wrap();
+                        rect.min.x = (rect.min.x + (level - 1) as f32 * solidcraft_theme::Tokens::get().space_12).min(rect.max.x);
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                            if title.is_empty() {
+                                render(ui, [ToolField::content(&format!("plugin_dialog:{}", field.key), Content::Divider)]);
+                            } else if field.layout.collapsible {
+                                let default_open = !field.layout.section_folded;
+                                let mut open = default_open;
+                                let key = format!("section:{}", field.key);
+                                if let (true, Input::Boolean(checked)) = (field.layout.section_check, &mut *input) {
+                                    let before = *checked;
+                                    ui.add_enabled_ui(field.enabled, |ui| {
+                                        render(
+                                            ui,
+                                            [ToolField::content(
+                                                &key,
+                                                Content::CheckedDisclosure { label: title, default_open, checked, expanded: &mut open },
+                                            )],
+                                        );
+                                    });
+                                    field.edited |= *checked != before;
+                                    heads = true;
+                                } else {
+                                    render(ui, [ToolField::content(&key, Content::Disclosure { label: title, default_open, expanded: &mut open })]);
+                                }
+                                folded = (!open).then_some(level);
+                            } else {
+                                render(ui, [ToolField::content(&format!("section:{}", field.key), Content::Heading(title))]);
                             }
-                            render(ui, [ToolField::content(&key, Content::Disclosure { label: title, default_open, expanded: &mut open })]);
-                            folded = !open;
-                        } else if field.visible {
-                            render(ui, [ToolField::content(&format!("section:{}", field.key), Content::Heading(title))]);
+                        });
+                        if heads {
+                            continue;
                         }
                     }
                     // A folded field that Run would refuse is still drawn, so its problem is never hidden.
                     let refused = || field_errors.contains_key(&field.key) || params(&[(field.clone(), input.clone())]).is_err();
-                    if !field.visible || (folded && !refused()) {
+                    if !field.visible || (folded.is_some() && !refused()) {
                         if matches!(input, Input::Selection(_)) {
                             picks += 1;
                         }
