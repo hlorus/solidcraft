@@ -3705,6 +3705,27 @@ fn run_field_messages(fields: &[(Field, Input)]) -> std::collections::BTreeMap<S
     messages
 }
 
+/// The lines under a field of an entry's dialog: its hint, its error, the folder note and its help link.
+fn field_notes(app: &SolveApp, ui: &mut egui::Ui, field: &Field, field_errors: &std::collections::BTreeMap<String, (String, bool)>) {
+    if let Some(hint) = &field.hint {
+        render(ui, [ToolField::status(&format!("hint:{}", field.key), hint)]);
+    }
+    if let Some((message, error)) = field_errors.get(&field.key) {
+        let row = format!("error:{}", field.key);
+        render(ui, [if *error { ToolField::error_status(&row, message) } else { ToolField::status(&row, message) }]);
+    }
+    if field.grant_read {
+        render(ui, [ToolField::content(&format!("folder_read_once:{}", field.key), Content::Note(tr!(app, "ui.plugin_dialog_folder_read_once")))]);
+    }
+    if let Some(url) = field.layout.help.as_deref() {
+        render(
+            ui,
+            [ToolField::content(&format!("help:{}", field.key), Content::Link { label: tr!(app, "ui.plugin_dialog_help"), url })
+                .target(&format!("plugin_dialog:help:{}", field.key))],
+        );
+    }
+}
+
 fn body(
     app: &SolveApp,
     ui: &mut egui::Ui,
@@ -3751,12 +3772,31 @@ fn body(
             follow_units(fields);
             follow_length_units(fields, &app.session.doc.units);
             ui.add_enabled_ui(editable, |ui| {
+                // A field Run would refuse is drawn even when it is folded away, so its problem is never hidden.
+                let refused =
+                    |field: &Field, input: &Input| field_errors.contains_key(&field.key) || params(&[(field.clone(), input.clone())]).is_err();
+                // The headings of the sections a refused field is in, drawn even under a folded parent
+                // so the field shows under its own heading.
+                let mut shown = std::collections::BTreeSet::new();
+                let mut sections: Vec<(u64, usize)> = Vec::new();
+                for (index, (field, input)) in fields.iter().enumerate() {
+                    match field.layout.section.as_deref() {
+                        Some(title) if field.layout.collapsible && !title.is_empty() => {
+                            let level = field.layout.section_level;
+                            sections.retain(|&(outer, _)| outer < level);
+                            sections.push((level, index));
+                        }
+                        Some(_) => sections.clear(),
+                        None if field.visible && refused(field, input) => shown.extend(sections.iter().map(|&(_, heading)| heading)),
+                        None => {}
+                    }
+                }
                 let mut picks = 0;
                 // The level of the folded section the fields are in: its deeper sections fold with it.
                 let mut folded: Option<u64> = None;
                 // The level of the section the fields are in, which sets them in with its heading.
                 let mut depth = 1;
-                for (field, input) in fields.iter_mut() {
+                for (index, (field, input)) in fields.iter_mut().enumerate() {
                     let pick_index = picks;
                     // A divider or a fixed heading ends every section.
                     let level = if field.layout.collapsible { field.layout.section_level } else { 1 };
@@ -3765,12 +3805,16 @@ fn body(
                     if field.layout.section.is_some() && folded.is_none_or(|f| level <= f) {
                         folded = None;
                     }
+                    // A hidden checkbox heading's section stays folded while it is unticked.
+                    if !field.visible && folded.is_none() && field.layout.section_check && matches!(input, Input::Boolean(false)) {
+                        folded = Some(level);
+                    }
                     if let Some(title) = field.layout.section.as_deref() {
                         depth = if title.is_empty() { 1 } else { level };
                     }
                     // The heading itself hides with its field.
                     if let Some(title) = field.layout.section.as_deref()
-                        && folded.is_none()
+                        && (folded.is_none() || shown.contains(&index))
                         && field.visible
                     {
                         // A checkbox heading stands for its field, which has no row of its own.
@@ -3782,35 +3826,37 @@ fn body(
                             } else if field.layout.collapsible {
                                 let default_open = !field.layout.section_folded;
                                 let mut open = default_open;
-                                let key = format!("section:{}", field.key);
+                                // Each opening starts from the declared default: a window whose position is
+                                // remembered keeps its id from one opening to the next.
+                                let key = format!("section:{id}:{}", field.key);
                                 if let (true, Input::Boolean(checked)) = (field.layout.section_check, &mut *input) {
                                     let before = *checked;
+                                    let tip = field.tip.as_deref();
                                     ui.add_enabled_ui(field.enabled, |ui| {
-                                        render(
-                                            ui,
-                                            [ToolField::content(
-                                                &key,
-                                                Content::CheckedDisclosure { label: title, default_open, checked, expanded: &mut open },
-                                            )],
+                                        let heading = ToolField::content(
+                                            &key,
+                                            Content::CheckedDisclosure { label: title, default_open, checked, expanded: &mut open },
                                         );
+                                        render(ui, [if let Some(tip) = tip { heading.with_help(tip) } else { heading }]);
                                     });
                                     field.edited |= *checked != before;
                                     heads = true;
                                 } else {
                                     render(ui, [ToolField::content(&key, Content::Disclosure { label: title, default_open, expanded: &mut open })]);
                                 }
-                                folded = (!open).then_some(level);
+                                // A heading drawn under a folded parent leaves its fields folded with it.
+                                folded = folded.or((!open).then_some(level));
                             } else {
                                 render(ui, [ToolField::content(&format!("section:{}", field.key), Content::Heading(title))]);
                             }
                         });
                         if heads {
+                            // The field has no row of its own, but keeps the lines under it.
+                            in_section(ui, depth, |ui| field_notes(app, ui, field, &field_errors));
                             continue;
                         }
                     }
-                    // A folded field that Run would refuse is still drawn, so its problem is never hidden.
-                    let refused = || field_errors.contains_key(&field.key) || params(&[(field.clone(), input.clone())]).is_err();
-                    if !field.visible || (folded.is_some() && !refused()) {
+                    if !field.visible || (folded.is_some() && !refused(field, input)) {
                         if matches!(input, Input::Selection(_)) {
                             picks += 1;
                         }
@@ -3847,29 +3893,7 @@ fn body(
                         if matches!(input, Input::Selection(_)) {
                             picks += 1;
                         }
-                        if let Some(hint) = &field.hint {
-                            render(ui, [ToolField::status(&format!("hint:{}", field.key), hint)]);
-                        }
-                        if let Some((message, error)) = field_errors.get(&field.key) {
-                            let row = format!("error:{}", field.key);
-                            render(ui, [if *error { ToolField::error_status(&row, message) } else { ToolField::status(&row, message) }]);
-                        }
-                        if field.grant_read {
-                            render(
-                                ui,
-                                [ToolField::content(
-                                    &format!("folder_read_once:{}", field.key),
-                                    Content::Note(tr!(app, "ui.plugin_dialog_folder_read_once")),
-                                )],
-                            );
-                        }
-                        if let Some(url) = field.layout.help.as_deref() {
-                            render(
-                                ui,
-                                [ToolField::content(&format!("help:{}", field.key), Content::Link { label: tr!(app, "ui.plugin_dialog_help"), url })
-                                    .target(&format!("plugin_dialog:help:{}", field.key))],
-                            );
-                        }
+                        field_notes(app, ui, field, &field_errors);
                     });
                 }
             });
