@@ -87,6 +87,14 @@ pub struct Imprint {
     /// Goes against the axis instead of along it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub against: bool,
+    /// A sink from its start to its end that cuts on without end, out of each target it overlaps:
+    /// by that target's nearer face along the axis, or the other way with `flip`. A wheel's room
+    /// sunk into a plate opens towards the train, not only round the wheel.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    /// An open sink leaves each target by its farther face along the axis instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip: bool,
     /// `solid.hole`'s parameters for it, without its position, direction and targets: `diameter`
     /// or `thread` or `clearance` (with `fit`), `head`, `type`, `cb_diameter`, `cb_depth`,
     /// `cs_diameter`, `cs_angle`, `depth` (none: through), …; strings in it may be expressions of

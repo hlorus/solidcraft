@@ -398,6 +398,8 @@ pub fn define_commands(app: &SolveApp, k: &Define, inputs: &[SelInput]) -> Resul
                 end,
                 into: r.into.checked_sub(1).and_then(|i| INTO.get(i)).map(|(v, _)| (*v).to_owned()),
                 against: r.against,
+                open: false,
+                flip: false,
                 hole,
             };
             json!(imprint)

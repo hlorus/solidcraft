@@ -214,6 +214,46 @@ fn a_room_is_cut_where_it_meets_its_targets_and_not_into_one_it_doesnt_reach() {
     assert_eq!(row(&s).features.len(), 2, "one hole each where it meets");
 }
 
+/// An open sink (a wheel's room sunk into a plate) is cut on through each target it overlaps, out
+/// by that target's nearer face along the axis, or, flipped, its farther one; a target it doesn't
+/// overlap is left alone.
+#[test]
+fn an_open_sink_opens_out_of_what_it_overlaps_by_the_nearer_face_or_flipped_the_farther() {
+    let pi = std::f64::consts::PI;
+    for flip in [false, true] {
+        let mut s = Session::default();
+        plate_and_wheel(&mut s);
+        run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 1, "corner": [-10, -10, 3], "body_name": "Bridge"}));
+        // 0.1 mm up from the plate's underside (z = -2), and 0.2 mm down from the bridge's top (z = 4)
+        run(
+            &mut s,
+            "interface.define",
+            json!({"name": "Room", "component": "Wheel", "imprints": [
+                {"name": "In plate", "kind": "sink", "start": "-1.9 mm", "end": "-1.6 mm", "open": true, "flip": flip,
+                 "hole": {"diameter": "4 mm", "type": "simple"}},
+                {"name": "In bridge", "kind": "sink", "start": "3.6 mm", "end": "3.8 mm", "open": true,
+                 "hole": {"diameter": "2 mm", "type": "simple"}}
+            ]}),
+        );
+        run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Room", "targets": ["Plate", "Bridge"]}));
+        // down out of the plate's underside from -1.6, or flipped up out of its top from -1.9
+        let plate_cut = if flip { 1.9 } else { 0.4 };
+        near(volume(&s, "Plate"), 800.0 - pi * 4.0 * plate_cut);
+        // up out of the bridge's top from 3.6: the nearer face
+        near(volume(&s, "Bridge"), 400.0 - pi * 1.0 * 0.4);
+        assert_eq!(row(&s).features.len(), 2, "one hole each, into what it overlaps");
+    }
+    let mut s = Session::default();
+    plate_and_wheel(&mut s);
+    let refused = |s: &mut Session, imprint: Value| {
+        s.execute("interface.define", &json!({"name": "Bad", "component": "Wheel", "imprints": [imprint]})).unwrap_err().to_string()
+    };
+    let e = refused(&mut s, json!({"name": "R", "kind": "sink", "start": "0 mm", "open": true, "hole": {"diameter": "1 mm"}}));
+    assert!(e.contains("from its start to its end"), "{e}");
+    let e = refused(&mut s, json!({"name": "R", "kind": "sink", "start": "0 mm", "end": "1 mm", "flip": true, "hole": {"diameter": "1 mm"}}));
+    assert!(e.contains("give `open`"), "{e}");
+}
+
 #[test]
 fn deleting_the_row_deletes_its_holes() {
     let mut s = Session::default();

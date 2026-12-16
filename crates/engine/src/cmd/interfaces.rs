@@ -33,7 +33,9 @@ pub static COMMANDS: &[CommandSpec] = &[
          in the component's coordinates | origin?: a joint origin's name, on the component's part (its frame); imprints: \
          [{name, kind?: hole|seat|sink|keepout (default hole), start?: length along the axis from the point where it \
          starts (default 0), end?: length along the axis where it ends (then it cuts exactly from start to end, \
-         no depth), against?: bool (goes against the axis), hole: solid.hole's parameters without position, \
+         no depth), against?: bool (goes against the axis), open?: bool (a sink with an end: cut on without end out of \
+         each target it overlaps, by that target's nearer face along the axis), flip?: bool (an open sink: by the \
+         farther face instead), hole: solid.hole's parameters without position, \
          direction and targets: diameter | thread | clearance (fit?), head?, type?, cb_diameter?, cb_depth?, \
          cs_diameter?, cs_angle?, depth? (default through), …; strings may be expressions of the design's parameters}]; \
          depth?: length a placing command sets the frame into the body the part goes into by default; \
@@ -179,6 +181,12 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if i.kind == ImprintKind::Keepout && !i.hole.contains_key("depth") && i.end.is_none() {
             return Err(bad(cmd, format!("keep-out `{}` needs a depth or an end (how long its room is)", i.name)));
+        }
+        if i.open && !(i.kind == ImprintKind::Sink && i.end.is_some()) {
+            return Err(bad(cmd, format!("imprint `{}`: `open` is for a sink from its start to its end", i.name)));
+        }
+        if i.flip && !i.open {
+            return Err(bad(cmd, format!("imprint `{}`: `flip` turns an open sink the other way: give `open` too", i.name)));
         }
         if i.end.is_some() && ["depth", "to"].iter().any(|k| i.hole.contains_key(*k)) {
             return Err(bad(cmd, format!("imprint `{}`: an end gives its length: leave out `depth`", i.name)));
@@ -414,7 +422,8 @@ fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, Strin
                 hole.insert("from_position".into(), json!(true));
                 hole.insert("targets".into(), json!([target]));
                 let sink = imprint.kind == ImprintKind::Sink;
-                out.push(json!({"imprint": imprint.name, "target": target, "blind": false, "span": tidy(length), "sink": sink, "hole": hole}));
+                out.push(json!({"imprint": imprint.name, "target": target, "blind": false, "span": tidy(length), "sink": sink,
+                                "open": imprint.open, "flip": imprint.flip, "hole": hole}));
             }
             continue;
         }
@@ -460,6 +469,20 @@ fn entry(s: &Session, doc: &Document, target: &str, from: Vec3, dir: Vec3) -> st
     Ok(from + dir * t)
 }
 
+/// How far from `from` along `dir` (in the design's frame) `target`'s material goes on before it
+/// leaves it: 0 where `from` is not inside it.
+fn leave(s: &Session, doc: &Document, target: &str, from: Vec3, dir: Vec3) -> f64 {
+    let st = s.model.state();
+    let Some(body) = st.body(target) else { return 0.0 };
+    let placed = doc.component_transform(doc.body_component(target, body.feature));
+    let Some(back) = solidcraft_doc::mat_inverse(&placed) else { return 0.0 };
+    let (o, d) = (solidcraft_doc::apply_point(&back, from), solidcraft_doc::apply_vector(&back, dir));
+    if !body.body.contains(o) {
+        return 0.0;
+    }
+    body.body.raycast_face(o, d).map_or(0.0, |(t, _)| t.max(0.0))
+}
+
 /// Whether `p` (in the design's frame) is inside `target`'s material, not on its faces.
 fn inside(s: &Session, doc: &Document, target: &str, p: Vec3) -> bool {
     let st = s.model.state();
@@ -497,6 +520,26 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
                 None => from + dir * THROUGH_RUN_IN,
             };
             let imprint = spec["imprint"].as_str().unwrap_or("");
+            // An open sink: where it overlaps the target, drilled through it from its far end the way
+            // out of the target that is nearer (or, flipped, farther): the span and all beyond it.
+            if spec["open"].as_bool() == Some(true) {
+                let length = span.unwrap_or(0.0);
+                let end = start + dir * length;
+                let meets = inside(s, &doc, target, start) || entry(s, &doc, target, start, dir).is_ok_and(|p| p.dist(start) <= length + 1e-9);
+                if !meets {
+                    continue;
+                }
+                let (back, ahead) = (leave(s, &doc, target, start, -dir), leave(s, &doc, target, end, dir));
+                let forward = (ahead < back) != (spec["flip"].as_bool() == Some(true));
+                let (from, way) = if forward { (start - dir * SPAN_RUN_IN, dir) } else { (end + dir * SPAN_RUN_IN, -dir) };
+                hole["position"] = json!([tidy(from.x), tidy(from.y), tidy(from.z)]);
+                hole["direction"] = json!([tidy(way.x), tidy(way.y), tidy(way.z)]);
+                if let Some(h) = hole.as_object_mut() {
+                    h.remove("depth");
+                }
+                holes.push((imprint.to_owned(), hole));
+                continue;
+            }
             // A sink from its start to its end (a part's room) is cut where it meets a target, and
             // not into one it doesn't reach: a mobile's room meets one plate with some of its
             // spans, the other with others. Any other imprint must meet each of its targets.
