@@ -142,10 +142,13 @@ pub(crate) fn keep_ids(doc: &mut Document, previous: &Previous, features: Vec<u6
 /// the error is returned.
 fn remake(s: &mut Session, id: u64, run: PluginRun) -> Result<Value> {
     let saved = s.doc.clone();
-    // the new output goes where the old one was, whatever component is active now
+    // the new output goes where the old one was, whatever component is active now, authored in
+    // its first placement (as making the component did): what it reads in the design, a face it
+    // is made on, is placed the same way
     let active = (s.active_component, s.active_occurrence_path.clone());
     if let Some(home) = home(&s.doc, &run) {
-        (s.active_component, s.active_occurrence_path) = (home, None);
+        let path = (home != 0).then(|| s.doc.first_path(home));
+        (s.active_component, s.active_occurrence_path) = (home, path);
     }
     let attempt = (|| {
         let (slot, previous) = clear(s, id)?;
