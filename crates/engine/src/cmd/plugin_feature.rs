@@ -149,6 +149,8 @@ fn remake(s: &mut Session, id: u64, run: PluginRun) -> Result<Value> {
     }
     let attempt = (|| {
         let (slot, previous) = clear(s, id)?;
+        // the entry reads the design without its old output: no body of it is left to take a name
+        s.evaluate_in_place();
         let (ran, before) = run_at(s, &run, Some(slot))?;
         let (features, joints, components) = made(&before, &s.doc);
         let features = keep_ids(s.doc_mut(), &previous, features);
