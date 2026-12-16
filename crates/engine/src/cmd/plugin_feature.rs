@@ -142,8 +142,15 @@ pub(crate) fn keep_ids(doc: &mut Document, previous: &Previous, features: Vec<u6
 /// the error is returned.
 fn remake(s: &mut Session, id: u64, run: PluginRun) -> Result<Value> {
     let saved = s.doc.clone();
+    // the new output goes where the old one was, whatever component is active now
+    let active = (s.active_component, s.active_occurrence_path.clone());
+    if let Some(home) = home(&s.doc, &run) {
+        (s.active_component, s.active_occurrence_path) = (home, None);
+    }
     let attempt = (|| {
         let (slot, previous) = clear(s, id)?;
+        // the entry reads the design without its old output: no body of it is left to take a name
+        s.evaluate_in_place();
         let (ran, before) = run_at(s, &run, Some(slot))?;
         let (features, joints, components) = made(&before, &s.doc);
         let features = keep_ids(s.doc_mut(), &previous, features);
@@ -153,10 +160,19 @@ fn remake(s: &mut Session, id: u64, run: PluginRun) -> Result<Value> {
         follow_suppression(s);
         Ok(ran.result.result)
     })();
+    (s.active_component, s.active_occurrence_path) = active;
     if attempt.is_err() {
         s.doc = saved;
     }
     attempt
+}
+
+/// The component the output of `run` was made in: that of its first feature, unless the run made
+/// that component itself (it is made again with the rest).
+fn home(doc: &Document, run: &PluginRun) -> Option<u64> {
+    let component = doc.features.iter().find(|f| run.features.contains(&f.id))?.component;
+    let exists = component == 0 || doc.components.iter().any(|c| c.id == component);
+    (exists && !run.components.contains(&component)).then_some(component)
 }
 
 /// The features a plugin's run made are suppressed with its row, and not without it.

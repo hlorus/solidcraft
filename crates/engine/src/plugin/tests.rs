@@ -1591,6 +1591,31 @@ mod native {
         std::fs::remove_dir_all(&fixture.0).unwrap();
     }
 
+    /// A feature made while a component was active runs again into that component, whichever is
+    /// active when the parameter changes: its new output is where the old one was.
+    #[test]
+    fn a_feature_a_plugin_made_runs_again_in_the_component_it_was_made_in() {
+        let fixture = Fixture::new("call $box");
+        let mut s = Session::default();
+        fixture.install(&mut s, json!({}));
+        s.execute("parameters.add", &json!({"name":"W","expression":"10 mm"})).unwrap();
+        s.execute("component.create", &json!({"name":"Mobile"})).unwrap();
+        let part = s.active_component;
+        assert_ne!(part, 0, "the new component is active");
+        let made = s.execute("plugin.feature", &json!({"plugin":"sample","entry":"make","params":{"width":"W"},"name":"Gear"})).unwrap();
+        let id = made["feature"].as_u64().unwrap();
+        let home = |s: &Session| {
+            let run = s.doc.plugin_run(id).unwrap();
+            s.doc.features.iter().filter(|f| run.features.contains(&f.id)).map(|f| f.component).collect::<Vec<_>>()
+        };
+        assert_eq!(home(&s), vec![part], "{made}");
+        s.execute("component.activate", &json!({"component":"root"})).unwrap();
+        s.execute("parameters.change", &json!({"name":"W","expression":"12 mm"})).unwrap();
+        assert_eq!(home(&s), vec![part], "made again in its component, not the active one");
+        assert_eq!(s.active_component, 0, "the active component stays");
+        std::fs::remove_dir_all(&fixture.0).unwrap();
+    }
+
     /// A feature keeps its input as given; where the entry's schema asks for a number, the entry
     /// gets the expression's value (a length in mm, an angle in degrees, an integer rounded), and
     /// the feature is named by the entry's title.
