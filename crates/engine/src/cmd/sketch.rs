@@ -1681,7 +1681,11 @@ pub(super) fn sketch_on_plane(s: &mut Session, p: &Value, mut plane: PlaneRef, i
     s.doc.resolve_plane_in(&vals, &plane, 0, s.active_component, Some(&s.model.state()))?;
     let name = str_(p, "name");
     let mut kind = FeatureKind::Sketch { plane, sketch: Sketch::new() };
-    if !face::is_face(p) {
+    // An explicit plane in the component's own frame (`frame: "component"`) is there already: a
+    // command run directly had its world picks mapped before it ran, but one a plugin runs
+    // inside its own command reaches this with the plane as given.
+    let component_frame = p.get("frame").and_then(Value::as_str) == Some("component");
+    if !face::is_face(p) && !component_frame {
         super::component::to_active_frame(s, &mut kind);
     }
     let id = s.doc_mut().add_feature(kind, name)?;

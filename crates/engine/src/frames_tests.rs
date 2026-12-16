@@ -840,6 +840,29 @@ fn an_explicit_sketch_plane_is_read_in_the_frame_asked_for() {
     }
 }
 
+/// An explicit plane `frame: "component"` given by a command another runs inside itself (a
+/// plugin's, inside `plugin.feature`) is read in the component's own coordinates as well, not
+/// taken for world ones: a plugin's part made again in a placed component stays on it.
+#[test]
+fn a_nested_explicit_sketch_plane_in_the_component_frame_stays_in_it() {
+    let mut s = moved_part();
+    run(&mut s, "occurrence.move", json!({"occurrence": "Part:1", "axis": [1, 0, 0], "angle": "30 deg", "move_grounded": true}));
+    let circle = |s: &mut Session, name: &str, p: Value| {
+        run(s, "sketch.create", p);
+        run(s, "sketch.circle.center", json!({"center": [20, 10], "radius": 6}));
+        run(s, "sketch.finish", json!({}));
+        *sketch_world_points(s, name).last().unwrap()
+    };
+    let own = circle(&mut s, "Named", json!({"plane": "XY", "name": "Named"}));
+    let explicit = json!({"origin": [0, 0, 0], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]});
+    let at = {
+        let (_outer, outermost) = crate::frames::Nested::enter("plugin.feature");
+        assert!(outermost);
+        circle(&mut s, "Nested", json!({"plane": explicit, "frame": "component", "name": "Nested"}))
+    };
+    assert!(near(at, own), "the component's XY, as run directly: {at:?} vs {own:?}");
+}
+
 /// #3383: a root body joined into a body of a component turned a quarter turn about X stays where
 /// it is in the world: the join overlaps the plate by 10 x 5 x 5 and is one solid. When the
 /// component moves on, the join follows where both bodies are placed.
