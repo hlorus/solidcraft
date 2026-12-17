@@ -272,6 +272,23 @@ fn an_open_sink_that_starts_on_a_face_is_drilled_from_it() {
     near(volume(&s, "Plate"), 800.0 - std::f64::consts::PI * 0.25 * 2.0);
 }
 
+/// An open sink that crosses its target whole (from below the plate to above it) is drilled from
+/// the face its way out meets: the room through the plate.
+#[test]
+fn an_open_sink_that_crosses_its_target_whole_is_drilled_through_it() {
+    let mut s = Session::default();
+    plate_and_wheel(&mut s);
+    run(
+        &mut s,
+        "interface.define",
+        json!({"name": "Room", "component": "Wheel", "imprints": [
+            {"name": "Across", "kind": "sink", "start": "-3 mm", "end": "1 mm", "open": true, "hole": {"diameter": "1 mm", "type": "simple"}}
+        ]}),
+    );
+    run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Room", "targets": ["Plate"]}));
+    near(volume(&s, "Plate"), 800.0 - std::f64::consts::PI * 0.25 * 2.0);
+}
+
 #[test]
 fn deleting_the_row_deletes_its_holes() {
     let mut s = Session::default();

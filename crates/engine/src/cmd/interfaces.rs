@@ -401,6 +401,9 @@ const THROUGH_RUN_IN: f64 = 0.01;
 const SPAN_RUN_IN: f64 = 1e-4;
 /// How deep an open sink that starts on or outside its target's face goes on: deeper than any part.
 const OPEN_DEPTH: f64 = 1000.0;
+/// How near a face an open sink's start counts as on it (closer than the kernel tells inside from
+/// on a face): it is then drilled from that face.
+const OPEN_NEAR: f64 = 1e-3;
 
 /// What a row's holes would be made with now: per imprint and target, `solid.hole`'s parameters.
 fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, String> {
@@ -534,14 +537,25 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
                 let (back, ahead) = (leave(s, &doc, target, start, -dir), leave(s, &doc, target, end, dir));
                 let forward = (ahead < back) != (spec["flip"].as_bool() == Some(true));
                 let (from, way) = if forward { (start - dir * SPAN_RUN_IN, dir) } else { (end + dir * SPAN_RUN_IN, -dir) };
-                hole["position"] = json!([tidy(from.x), tidy(from.y), tidy(from.z)]);
+                // drilled from there when it lies well inside the material; otherwise (on or by a
+                // face, as a span that ends at one does, or outside the target, as one that crosses
+                // it whole does) from where its way out first meets the target, on that face, as
+                // deep as no part is: a hole that starts on a face needs a depth
+                let within =
+                    inside(s, &doc, target, from) && leave(s, &doc, target, from, way) > OPEN_NEAR && leave(s, &doc, target, from, -way) > OPEN_NEAR;
+                let at = if within {
+                    from
+                } else {
+                    match entry(s, &doc, target, from - way * (10.0 * OPEN_NEAR), way) {
+                        Ok(p) => p,
+                        Err(_) => continue,
+                    }
+                };
+                hole["position"] = json!([tidy(at.x), tidy(at.y), tidy(at.z)]);
                 hole["direction"] = json!([tidy(way.x), tidy(way.y), tidy(way.z)]);
                 if let Some(h) = hole.as_object_mut() {
                     h.remove("depth");
-                    // drilled from there inside the material; from where its direction meets the
-                    // target otherwise (a span that ends on one of its faces, or outside it), as deep
-                    // as no part is: a hole that starts outside needs a depth
-                    if !inside(s, &doc, target, from) {
+                    if !within {
                         h.remove("from_position");
                         h.insert("depth".into(), json!(format!("{OPEN_DEPTH} mm")));
                     }
