@@ -254,6 +254,24 @@ fn an_open_sink_opens_out_of_what_it_overlaps_by_the_nearer_face_or_flipped_the_
     assert!(e.contains("give `open`"), "{e}");
 }
 
+/// An open sink whose hole would start on its target's face (a span that starts its run-in above
+/// the plate's underside, opened upwards) is drilled from that face, not refused.
+#[test]
+fn an_open_sink_that_starts_on_a_face_is_drilled_from_it() {
+    let mut s = Session::default();
+    plate_and_wheel(&mut s);
+    run(
+        &mut s,
+        "interface.define",
+        json!({"name": "Room", "component": "Wheel", "imprints": [
+            {"name": "On face", "kind": "sink", "start": "-1.9999 mm", "end": "-1.8 mm", "open": true, "flip": true,
+             "hole": {"diameter": "1 mm", "type": "simple"}}
+        ]}),
+    );
+    run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Room", "targets": ["Plate"]}));
+    near(volume(&s, "Plate"), 800.0 - std::f64::consts::PI * 0.25 * 2.0);
+}
+
 #[test]
 fn deleting_the_row_deletes_its_holes() {
     let mut s = Session::default();

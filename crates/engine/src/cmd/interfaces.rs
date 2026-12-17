@@ -399,6 +399,8 @@ fn tidy(v: f64) -> f64 {
 const THROUGH_RUN_IN: f64 = 0.01;
 /// The same for an imprint from its start to its end: as little as keeps it off a face.
 const SPAN_RUN_IN: f64 = 1e-4;
+/// How deep an open sink that starts on or outside its target's face goes on: deeper than any part.
+const OPEN_DEPTH: f64 = 1000.0;
 
 /// What a row's holes would be made with now: per imprint and target, `solid.hole`'s parameters.
 fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, String> {
@@ -536,6 +538,13 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
                 hole["direction"] = json!([tidy(way.x), tidy(way.y), tidy(way.z)]);
                 if let Some(h) = hole.as_object_mut() {
                     h.remove("depth");
+                    // drilled from there inside the material; from where its direction meets the
+                    // target otherwise (a span that ends on one of its faces, or outside it), as deep
+                    // as no part is: a hole that starts outside needs a depth
+                    if !inside(s, &doc, target, from) {
+                        h.remove("from_position");
+                        h.insert("depth".into(), json!(format!("{OPEN_DEPTH} mm")));
+                    }
                 }
                 holes.push((imprint.to_owned(), hole));
                 continue;
