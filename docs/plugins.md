@@ -743,7 +743,7 @@ themselves; to show words instead, list the options as `oneOf`, each `{"const": 
 
 ### Headings, folding sections, units and help links
 
-A long dialog can be grouped and explained with seven annotations. They change only how the dialog
+A long dialog can be grouped and explained with eight annotations. They change only how the dialog
 is drawn: input checks, tool schemas and the values the plugin receives stay the same.
 
 ```json
@@ -794,13 +794,23 @@ is drawn: input checks, tool schemas and the values the plugin receives stay the
 - `x-solidcraft-help` on a field adds a "More about this field" link under it, opening the page
   in the browser. It must be an https URL with a domain name (not an IP address), and nothing opens
   until the link is clicked.
+- `x-solidcraft-handle` on a number field gives it a handle in the view, as the built-in tools give
+  their main values: `{"kind": "arrow"}` for a distance along an axis, `{"kind": "ring"}` for an
+  angle about one. Where it sits comes from the entry's preview: its result's `handles` maps the
+  field's name to an `origin` and an `axis` in the design's millimetres, as in
+  `"handles": {"width": {"origin": [0, 0, 5], "axis": [1, 0, 0]}}`. A field the result places no
+  handle for shows none, nor does one that is hidden or turned off. Dragging the arrow adds the
+  distance dragged along the axis (in millimetres) to the value the field had when the drag began,
+  turning the ring the angle turned about the axis (in degrees); the value stays within the
+  field's limits, the preview follows, and the handle stays where it was until the drag ends.
 
 The manifest is refused when a heading is not text or is longer than 80 characters, when
 `x-solidcraft-sections` is anything but `"collapsible"`, when `x-solidcraft-section-open` is not a
 boolean or is not on a non-empty `x-solidcraft-section` field of a collapsible schema, when
 `x-solidcraft-section-check` is not a boolean or is not on such a field that is itself a boolean, when
 `x-solidcraft-section-level` is not a whole number from 1 to 4 on such a field, when
-`x-solidcraft-unit-from` is not on a number field naming another field that is a string choice, or
+`x-solidcraft-unit-from` is not on a number field naming another field that is a string choice,
+when `x-solidcraft-handle` is not `{"kind": "arrow"}` or `{"kind": "ring"}` on a number field, or
 when a help link is not an https URL with a domain name.
 
 ### List fields

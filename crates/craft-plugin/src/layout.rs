@@ -24,6 +24,11 @@ pub const MAX_SECTION_LEVEL: u64 = 4;
 pub const UNIT_FROM: &str = "x-solidcraft-unit-from";
 /// On a property: an `https` page the field's help button opens.
 pub const HELP: &str = "x-solidcraft-help";
+/// On a number property: a handle in the view the field is dragged with, `{"kind": "arrow"}` (a
+/// distance along an axis, in the field's unit) or `{"kind": "ring"}` (an angle about an axis, in
+/// degrees). Where it sits comes from the entry's preview: its result's `handles.<field>`, an
+/// `origin` and an `axis` in the design's millimetres; a field the result gives no handle shows none.
+pub const HANDLE: &str = "x-solidcraft-handle";
 /// On a list (an array of objects): each item's box title, with `{key}` standing for that item
 /// field's shown value, as in `"{kind} {length} mm"`.
 pub const ITEM_TITLE: &str = "x-solidcraft-item-title";
@@ -88,6 +93,13 @@ pub(crate) fn validate(schema: &Value, field: &str) -> Result<()> {
             let number = matches!(property.get("type").and_then(Value::as_str), Some("number" | "integer"));
             if choice.is_none() || !number || source.as_str() == Some(key) {
                 return Err(invalid(at(UNIT_FROM), "must be on a number field and name another field of this schema that is a string choice"));
+            }
+        }
+        if let Some(handle) = property.get(HANDLE) {
+            let number = matches!(property.get("type").and_then(Value::as_str), Some("number" | "integer"));
+            let kind = handle.as_object().filter(|o| o.len() == 1).and_then(|o| o.get("kind")).and_then(Value::as_str);
+            if !number || !matches!(kind, Some("arrow" | "ring")) {
+                return Err(invalid(at(HANDLE), "must be {\"kind\": \"arrow\"} or {\"kind\": \"ring\"} on a number field"));
             }
         }
         if let Some(url) = property.get(HELP)

@@ -216,10 +216,20 @@ pub(crate) struct Layout {
     pub(crate) unit: Option<String>,
     /// An `https` page the field's help link opens.
     pub(crate) help: Option<String>,
+    /// A number dragged with a handle in the view (`x-solidcraft-handle`).
+    pub(crate) handle: Option<HandleKind>,
+}
+
+/// A number field's handle in the view: an arrow along an axis (a distance) or a ring about one
+/// (an angle in degrees).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HandleKind {
+    Arrow,
+    Ring,
 }
 impl Layout {
     fn read(property: &Value, collapsible: bool) -> Self {
-        use craft_plugin::layout::{HELP, SECTION, SECTION_CHECK, SECTION_LEVEL, SECTION_OPEN, UNIT_FROM, help_url};
+        use craft_plugin::layout::{HANDLE, HELP, SECTION, SECTION_CHECK, SECTION_LEVEL, SECTION_OPEN, UNIT_FROM, help_url};
         let text = |key: &str| property.get(key).and_then(Value::as_str).map(str::trim).map(str::to_owned);
         let section = text(SECTION);
         let collapsible = collapsible && section.as_ref().is_some_and(|s| !s.is_empty());
@@ -233,6 +243,11 @@ impl Layout {
             unit_from: property.get(UNIT_FROM).and_then(Value::as_str).map(str::to_owned),
             unit: ["unit", "x-unit", "units"].into_iter().find_map(|key| text(key).filter(|u| !u.is_empty())),
             help: text(HELP).filter(|url| help_url(url)),
+            handle: match property.get(HANDLE).and_then(|h| h.get("kind")).and_then(Value::as_str) {
+                Some("arrow") => Some(HandleKind::Arrow),
+                Some("ring") => Some(HandleKind::Ring),
+                _ => None,
+            },
         }
     }
 }
@@ -445,6 +460,7 @@ const ANNOTATIONS: &[&str] = &[
     craft_plugin::layout::SECTION_LEVEL,
     craft_plugin::layout::UNIT_FROM,
     craft_plugin::layout::HELP,
+    craft_plugin::layout::HANDLE,
 ];
 
 fn field(key: &str, property: &Value, required: bool) -> Option<(Field, Input)> {
@@ -3689,6 +3705,69 @@ fn restore_defaults(dialog: &mut EntryDialog) {
 }
 
 /// Write a picked folder into that dialog's directory field. A missing picker answers nothing.
+/// The dialog the viewport previews this pass, if any.
+pub(crate) fn previewed(app: &SolveApp) -> Option<u64> {
+    app.plugin_menu.previewed
+}
+
+/// The number fields with a handle in the view of the previewed dialog, shown and enabled, each
+/// with its value: (key, kind, value).
+pub(crate) fn handle_fields(app: &SolveApp) -> Vec<(String, HandleKind, f64)> {
+    let Some(id) = previewed(app) else { return Vec::new() };
+    let Some(fields) = app.plugin_menu.dialogs.iter().find(|d| d.id == id).and_then(|d| d.fields.as_ref()) else { return Vec::new() };
+    fields
+        .iter()
+        .filter(|(field, _)| field.visible && field.enabled)
+        .filter_map(|(field, input)| {
+            let kind = field.layout.handle?;
+            let value = match input {
+                Input::Number(v) => *v,
+                Input::Integer(i) => *i as f64,
+                _ => return None,
+            };
+            Some((field.key.clone(), kind, value))
+        })
+        .collect()
+}
+
+/// Set the number field `key` of dialog `id` to `value`, kept within its schema's limits (a
+/// whole number rounded), as typing it would; the preview follows.
+pub(crate) fn set_number(app: &mut SolveApp, id: u64, key: &str, value: f64) {
+    let Some(dialog) = app.plugin_menu.dialogs.iter_mut().find(|dialog| dialog.id == id) else { return };
+    let Some(fields) = dialog.fields.as_mut() else { return };
+    let Some((field, input)) = fields.iter_mut().find(|(field, _)| field.key == key) else { return };
+    match &field.kind {
+        Kind::Number { min, max, exclusive_min, exclusive_max, .. } => {
+            let mut v = value;
+            if let Some(m) = *min {
+                v = v.max(m);
+                if *exclusive_min && v <= m {
+                    return;
+                }
+            }
+            if let Some(m) = *max {
+                v = v.min(m);
+                if *exclusive_max && v >= m {
+                    return;
+                }
+            }
+            *input = Input::Number(v);
+        }
+        Kind::Integer { min, max, .. } => {
+            let mut v = value.round() as i64;
+            if let Some(m) = *min {
+                v = v.max(m);
+            }
+            if let Some(m) = *max {
+                v = v.min(m);
+            }
+            *input = Input::Integer(v);
+        }
+        _ => return,
+    }
+    field.edited = true;
+}
+
 fn apply_browsed_folder(app: &mut SolveApp, id: u64, key: &str, path: String) {
     let Some(dialog) = app.plugin_menu.dialogs.iter_mut().find(|dialog| dialog.id == id) else { return };
     let Some(fields) = dialog.fields.as_mut() else { return };

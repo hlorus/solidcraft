@@ -197,6 +197,8 @@ pub struct Built {
     pub joints: Vec<solidcraft_engine::schema::joints::ReachedJoint>,
     /// The last view command from a previewed plugin run, applied with its first drawn result.
     pub plugin_view: Option<Value>,
+    /// What the previewed plugin run's entry returned (its `result`): where its handles sit.
+    pub plugin_result: Option<Value>,
     /// The members of a previewed Frame Member (`dialogs_frame::centrelines`).
     pub centrelines: Vec<crate::dialogs_frame::Centreline>,
     /// The cable routes of the solved pose; `None` leaves the model's own lines in view.
@@ -347,6 +349,9 @@ pub struct PreviewState {
     pub bounds: Aabb3,
     /// The view command belonging to the currently shown plugin result.
     plugin_view: Option<Value>,
+    /// What the entry of the currently shown plugin result returned (`plugin_handles` reads its
+    /// `handles`).
+    pub(crate) plugin_result: Option<Value>,
     /// Time the last preview took (ms), for `ui.inspect`.
     pub ms: f64,
     started: f64,
@@ -571,6 +576,7 @@ impl PreviewState {
         self.dropped_refusal = None;
         self.error = None;
         self.plugin_view = None;
+        self.plugin_result = None;
         self.warning = None;
         self.applied = None;
         self.stopped = None;
@@ -669,6 +675,7 @@ impl PreviewState {
                 self.outlines = b.outlines;
                 self.bounds = b.bounds;
                 self.plugin_view = b.plugin_view;
+                self.plugin_result = b.plugin_result;
                 self.active = true;
                 self.error = b.error;
                 self.warning = b.warning;
@@ -721,6 +728,7 @@ impl PreviewState {
                     self.hide_scene();
                 }
                 self.plugin_view = None;
+                self.plugin_result = None;
                 self.sketches.clear();
                 self.error = Some(e);
                 self.warning = None;
@@ -1727,6 +1735,7 @@ fn build_copies(before: &ModelState, after: &ModelState, sources: &[String], c: 
         layer: None,
         joints: Vec::new(),
         plugin_view: None,
+        plugin_result: None,
         centrelines: Vec::new(),
         routes: None,
         evaluated: None,
@@ -1826,6 +1835,7 @@ fn build_tool(before: &ModelState, after: &ModelState, c: Colors, op: &str) -> B
         layer: None,
         joints: Vec::new(),
         plugin_view: None,
+        plugin_result: None,
         centrelines: Vec::new(),
         routes: None,
         evaluated: None,
@@ -2261,6 +2271,7 @@ fn build_scene(
         layer: None,
         joints: Vec::new(),
         plugin_view: None,
+        plugin_result: None,
         centrelines: Vec::new(),
         routes: None,
         evaluated: None,
@@ -2865,6 +2876,7 @@ mod tests {
             layer: None,
             joints: Vec::new(),
             plugin_view: None,
+            plugin_result: None,
             centrelines: Vec::new(),
             routes: None,
             evaluated: None,

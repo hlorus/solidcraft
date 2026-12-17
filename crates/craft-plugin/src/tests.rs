@@ -891,6 +891,23 @@ fn entries_share_field_definitions_through_defs_and_ref() {
     assert!(parse(&value).is_ok(), "{:?}", parse(&value).err());
 }
 
+/// A number field's view handle is an arrow or a ring, and only on a number field.
+#[test]
+fn a_view_handle_is_an_arrow_or_a_ring_on_a_number_field() {
+    let with = |property: Value| {
+        let mut value = manifest();
+        value["runtime"]["entries"] = json!([{"name":"make","input_schema":{"type":"object","properties":{"width": property}}}]);
+        parse(&value)
+    };
+    assert!(with(json!({"type":"number","x-solidcraft-handle":{"kind":"arrow"}})).is_ok());
+    assert!(with(json!({"type":"integer","x-solidcraft-handle":{"kind":"ring"}})).is_ok());
+    let refused = |property: Value| matches!(with(property), Err(HostError::InvalidManifest { field, .. }) if field.ends_with("x-solidcraft-handle"));
+    assert!(refused(json!({"type":"string","x-solidcraft-handle":{"kind":"arrow"}})), "a handle drags a number");
+    assert!(refused(json!({"type":"number","x-solidcraft-handle":{"kind":"slider"}})));
+    assert!(refused(json!({"type":"number","x-solidcraft-handle":"arrow"})));
+    assert!(refused(json!({"type":"number","x-solidcraft-handle":{"kind":"arrow","axis":[0,0,1]}})), "where it sits comes from the preview");
+}
+
 #[test]
 fn dialog_layout_annotations_are_checked_at_load() {
     let with = |root: Value, extra: Value| {
