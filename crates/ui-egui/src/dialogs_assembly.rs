@@ -3939,7 +3939,9 @@ pub fn world_preview(s: &Session, cmds: &[(String, Value)], colors: Colors) -> O
     // creates a line-on-plane joint rather than a planar constraint.
     let placed =
         cmds.iter().zip(&preview.replies).find(|((c, _), _)| c.starts_with("assembly.constraint.") || c == "joint.create").map(|(_, r)| r.clone());
-    let plugin_view = cmds.iter().zip(&preview.replies).rev().find(|((c, _), _)| c == "plugin.run").and_then(|(_, reply)| reply.get("view")).cloned();
+    let plugin_run = cmds.iter().zip(&preview.replies).rev().find(|((c, _), _)| c == "plugin.run").map(|(_, reply)| reply);
+    let plugin_view = plugin_run.and_then(|reply| reply.get("view")).cloned();
+    let plugin_result = plugin_run.and_then(|reply| reply.get("result")).cloned();
     let before = preview.before.clone();
     let shown_after: Vec<_> = preview.after.sketches.iter().filter(|sketch| preview.shown_sketches.contains(&sketch.feature)).cloned().collect();
     // A Frame Member's tubes, for its dialog to pick (#15705).
@@ -3985,6 +3987,7 @@ pub fn world_preview(s: &Session, cmds: &[(String, Value)], colors: Colors) -> O
         built.stopped = stopped;
         built.placed = placed;
         built.plugin_view = plugin_view;
+        built.plugin_result = plugin_result;
         if plugin {
             // Match committed Fit with every sketch shown after the run, even unchanged ones.
             // The preview diff separately retains changed geometry, including hidden sketches.

@@ -456,6 +456,51 @@ fn a_required_empty_field_says_so_at_the_field_until_it_is_filled() {
     assert!(dialog.ready(&h.app).is_ok(), "Run is on");
 }
 
+/// A number field marked `x-solidcraft-handle` is listed with its value while its dialog is the one
+/// previewed, gets its handle where the preview's result places it (none where it places none), and
+/// a value a drag sets stays within the field's limits.
+#[test]
+fn a_handle_field_is_placed_by_the_preview_and_set_within_its_limits() {
+    let mut h = crate::scenario::Harness::new();
+    let mut make = entry("make", "edit", json!([]));
+    make.input_schema = json!({"type":"object","properties":{
+        "width":{"type":"number","title":"Width","default":3,"minimum":1,"unit":"mm","x-solidcraft-handle":{"kind":"arrow"}},
+        "turn":{"type":"number","title":"Turn","default":10,"unit":"deg","x-solidcraft-handle":{"kind":"ring"}},
+        "depth":{"type":"number","title":"Depth","default":2}
+    }});
+    h.app.plugin_menu.listed = vec![listed("blocks", vec![make])];
+    h.app.plugin_menu.loaded = true;
+    open_entry(&mut h.app, 0, 0);
+    let id = h.app.plugin_menu.dialogs.last().unwrap().id;
+    let fields = |app: &SolveApp| {
+        let mut f = handle_fields(app);
+        f.sort_by(|a, b| a.0.cmp(&b.0));
+        f
+    };
+    assert!(fields(&h.app).is_empty(), "no dialog is previewed yet");
+    h.app.plugin_menu.previewed = Some(id);
+    assert_eq!(fields(&h.app), vec![("turn".to_string(), HandleKind::Ring, 10.0), ("width".to_string(), HandleKind::Arrow, 3.0)]);
+
+    set_number(&mut h.app, id, "width", 0.2);
+    set_number(&mut h.app, id, "turn", 35.0);
+    assert_eq!(
+        fields(&h.app),
+        vec![("turn".to_string(), HandleKind::Ring, 35.0), ("width".to_string(), HandleKind::Arrow, 1.0)],
+        "width's minimum holds"
+    );
+
+    assert!(crate::plugin_handles::placed(&h.app).is_empty(), "the preview has placed none");
+    h.app.preview.plugin_result =
+        Some(json!({"handles":{"width":{"origin":[1, 2, 3],"axis":[0, 0, 2]},"depth":{"origin":[0, 0, 0],"axis":[1, 0, 0]}}}));
+    let placed = crate::plugin_handles::placed(&h.app);
+    assert_eq!(placed.len(), 1, "only a field with a handle the preview places: width");
+    let width = &placed[0];
+    assert_eq!((width.key.as_str(), width.kind, width.value), ("width", HandleKind::Arrow, 1.0));
+    assert_eq!((width.triad.center.x, width.triad.center.y, width.triad.center.z), (1.0, 2.0, 3.0));
+    assert_eq!((width.axis.x, width.axis.y, width.axis.z), (0.0, 0.0, 1.0), "the axis made a unit");
+    assert!(width.triad.translate && !width.triad.rotate && width.triad.axes == [false, false, true], "an arrow along its axis");
+}
+
 #[test]
 fn entry_dialogs_show_the_entrys_purpose_not_the_plugins_about_line() {
     let mut h = crate::scenario::Harness::new();
