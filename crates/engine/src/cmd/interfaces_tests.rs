@@ -236,11 +236,12 @@ fn an_open_sink_opens_out_of_what_it_overlaps_by_the_nearer_face_or_flipped_the_
             ]}),
         );
         run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Room", "targets": ["Plate", "Bridge"]}));
-        // down out of the plate's underside from -1.6, or flipped up out of its top from -1.9
+        // down out of the plate's underside from -1.6, or flipped up out of its top from -1.9; each
+        // hole starts its run-in (SPAN_RUN_IN) back from there
         let plate_cut = if flip { 1.9 } else { 0.4 };
-        near(volume(&s, "Plate"), 800.0 - pi * 4.0 * plate_cut);
+        near(volume(&s, "Plate"), 800.0 - pi * 4.0 * (plate_cut + super::SPAN_RUN_IN));
         // up out of the bridge's top from 3.6: the nearer face
-        near(volume(&s, "Bridge"), 400.0 - pi * 1.0 * 0.4);
+        near(volume(&s, "Bridge"), 400.0 - pi * 1.0 * (0.4 + super::SPAN_RUN_IN));
         assert_eq!(row(&s).features.len(), 2, "one hole each, into what it overlaps");
     }
     let mut s = Session::default();
