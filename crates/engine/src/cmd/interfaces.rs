@@ -600,14 +600,19 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
             // A sink from its start to its end (a part's room) is cut where it meets a target, and
             // not into one it doesn't reach: a mobile's room meets one plate with some of its
             // spans, the other with others. Any other imprint must meet each of its targets.
+            // One from its start to its end that starts inside its target meets it there (its ray
+            // would only find the face it leaves by).
             let room = spec["sink"].as_bool() == Some(true);
+            let starts_in = span.is_some() && inside(s, &doc, target, start);
             let p = match entry(s, &doc, target, start, dir) {
                 Ok(p) => p,
+                Err(_) if starts_in => start,
                 Err(_) if room => continue,
                 Err(why) => return Err(bad("interface.place", format!("imprint `{imprint}`: {why}"))),
             };
             // One from its start to its end meets its target before its end.
             if let Some(length) = span
+                && !starts_in
                 && p.dist(start) > length + 1e-9
             {
                 if room {
@@ -621,7 +626,7 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
             // The run-in keeps a span off a face it starts on; one that starts inside its target
             // is drilled from its start, so it cuts no deeper there than it says.
             if let Some(length) = span
-                && inside(s, &doc, target, start)
+                && starts_in
             {
                 hole["position"] = json!([tidy(start.x), tidy(start.y), tidy(start.z)]);
                 hole["depth"] = json!(format!("{} mm", tidy(length)));
