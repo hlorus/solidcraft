@@ -290,6 +290,28 @@ fn an_open_sink_that_crosses_its_target_whole_is_drilled_through_it() {
     near(volume(&s, "Plate"), 800.0 - std::f64::consts::PI * 0.25 * 2.0);
 }
 
+/// A hole that starts where an earlier hole of the row has opened the target (a seat starting at
+/// the floor of a wheel's room) starts on the face that hole left, as much shorter, not refused.
+#[test]
+fn a_hole_starting_where_an_earlier_one_opened_the_target_starts_on_its_face() {
+    let mut s = Session::default();
+    plate_and_wheel(&mut s);
+    run(
+        &mut s,
+        "interface.define",
+        json!({"name": "Room", "component": "Wheel", "imprints": [
+            {"name": "Wheel", "kind": "sink", "start": "-1.9 mm", "end": "-1.6 mm", "open": true, "hole": {"diameter": "4 mm", "type": "simple"}},
+            {"name": "Seat", "kind": "sink", "start": "-1.6 mm", "end": "-1.3 mm", "hole": {"diameter": "1 mm", "type": "simple"}}
+        ]}),
+    );
+    run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Room", "targets": ["Plate"]}));
+    // the room down out of the underside from its run-in above -1.6; the seat from that floor to -1.3
+    let pi = std::f64::consts::PI;
+    let floor = 0.4 + super::SPAN_RUN_IN;
+    near(volume(&s, "Plate"), 800.0 - pi * 4.0 * floor - pi * 0.25 * (2.0 - 1.3 - floor));
+    assert_eq!(row(&s).features.len(), 2);
+}
+
 #[test]
 fn deleting_the_row_deletes_its_holes() {
     let mut s = Session::default();

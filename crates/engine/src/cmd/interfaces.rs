@@ -488,6 +488,40 @@ fn leave(s: &Session, doc: &Document, target: &str, from: Vec3, dir: Vec3) -> f6
     body.body.raycast_face(o, d).map_or(0.0, |(t, _)| t.max(0.0))
 }
 
+/// Check where a hole drilled from its position (`from_position`) starts, on `target` as the
+/// holes before it left it: when that point is no longer well inside the material, the hole
+/// starts where its direction first meets the target instead, as much shorter. False when it
+/// meets nothing that way, or nothing of its depth is left.
+fn restart(s: &Session, target: &str, hole: &mut Value) -> bool {
+    if hole.get("from_position").and_then(Value::as_bool) != Some(true) {
+        return true;
+    }
+    let read = |k: &str| -> Option<Vec3> {
+        let v: Vec<f64> = serde_json::from_value(hole.get(k)?.clone()).ok()?;
+        Some(Vec3::new(*v.first()?, *v.get(1)?, *v.get(2)?))
+    };
+    let (Some(p), Some(d)) = (read("position"), read("direction")) else { return true };
+    let doc = s.placed_document().into_owned();
+    if inside(s, &doc, target, p) && leave(s, &doc, target, p, d) > OPEN_NEAR && leave(s, &doc, target, p, -d) > OPEN_NEAR {
+        return true;
+    }
+    let Ok(q) = entry(s, &doc, target, p - d * (10.0 * OPEN_NEAR), d) else { return false };
+    let moved = (q.x - p.x) * d.x + (q.y - p.y) * d.y + (q.z - p.z) * d.z;
+    let depth =
+        hole.get("depth").and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.trim().trim_end_matches("mm").trim().parse::<f64>().ok())));
+    let Some(h) = hole.as_object_mut() else { return true };
+    h.remove("from_position");
+    h.insert("position".into(), json!([tidy(q.x), tidy(q.y), tidy(q.z)]));
+    match depth {
+        Some(length) if length - moved <= 1e-9 => return false,
+        Some(length) => {
+            h.insert("depth".into(), json!(format!("{} mm", tidy(length - moved))));
+        }
+        None => {}
+    }
+    true
+}
+
 /// Whether `p` (in the design's frame) is inside `target`'s material, not on its faces.
 fn inside(s: &Session, doc: &Document, target: &str, p: Vec3) -> bool {
     let st = s.model.state();
@@ -560,7 +594,7 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
                         h.insert("depth".into(), json!(format!("{OPEN_DEPTH} mm")));
                     }
                 }
-                holes.push((imprint.to_owned(), hole));
+                holes.push((imprint.to_owned(), target.to_owned(), hole));
                 continue;
             }
             // A sink from its start to its end (a part's room) is cut where it meets a target, and
@@ -592,9 +626,16 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
                 hole["position"] = json!([tidy(start.x), tidy(start.y), tidy(start.z)]);
                 hole["depth"] = json!(format!("{} mm", tidy(length)));
             }
-            holes.push((spec["imprint"].as_str().unwrap_or("hole").to_owned(), hole));
+            holes.push((spec["imprint"].as_str().unwrap_or("hole").to_owned(), target.to_owned(), hole));
         }
-        for (imprint, mut hole) in holes {
+        for (imprint, target, mut hole) in holes {
+            // Where it starts was found on the targets before any hole: one drilled from a point
+            // in the material that an earlier hole of the row has opened to a face (a wheel's
+            // room under its arbor's) starts on that face instead, as much shorter, and one that
+            // has nothing left to cut is left out.
+            if !restart(s, &target, &mut hole) {
+                continue;
+            }
             let base = format!("{interface} {imprint}");
             let free = (1..).map(|k| if k == 1 { base.clone() } else { format!("{base} {k}") }).find(|n| s.doc.find_feature(n).is_none());
             hole["name"] = json!(free);
