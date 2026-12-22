@@ -2115,6 +2115,60 @@ A plugin chooses the lifetime of each setting. Keep values that determine a part
 with the design using `storage@0.1`. Keep personal defaults, such as a shop's preferred hinge
 or sheet price, with the user using `user-storage@0.1`. A plugin can request both capabilities.
 
+### Rules: named design-wide settings (`runtime.rules`)
+
+A plugin whose features share settings (the clearance a bearing seat keeps, a fastener's
+clearance class) declares rule types, as Sheet Metal Rules are for sheet features. The design keeps
+named rules of each type, one of them active; the plugin says what a rule holds.
+
+```json
+"rules": {
+  "seats": {
+    "title": "Bearing seats",
+    "description": "Clearance and edge of every bearing seat",
+    "ribbon": true,
+    "schema": {"type": "object", "properties": {
+      "clearance": {"type": "number", "unit": "mm", "minimum": 0, "default": 0.02},
+      "style": {"type": "string", "enum": ["plain", "chamfered"], "default": "plain"},
+      "chamfer": {"type": "number", "unit": "mm", "default": 0.1,
+                  "x-solidcraft-visible-when": {"field": "style", "eq": "chamfered"}}
+    }},
+    "default_rule": {"name": "Normal"},
+    "starter_rules": [{"name": "Tight", "values": {"clearance": 0.005}},
+                      {"name": "Loose", "values": {"clearance": 0.05, "style": "chamfered"}}]
+  }
+}
+```
+
+- `schema` is an object schema in the subset entry inputs use, with sections, conditions and
+  list fields. Picks, handles, folder grants and rule pickers are refused.
+- `default_rule` is the rule a design without one of this type uses. A field a rule leaves out
+  takes the schema's `default`, so a field added in a newer version of the plugin doesn't break an
+  older design.
+- `starter_rules` are offered for a new rule to start from.
+- A rule number's value is an expression of the design's parameters. The active rule's numbers
+  are also read-only parameters, `<plugin>_<type>_<field>` with anything but letters and digits as
+  `_` (`bearings_seats_clearance`), so expressions a plugin writes into its features, and the
+  user's own, follow an edit of the rule without a run.
+
+An entry picks a rule with a top-level string field marked `x-solidcraft-rule`:
+
+```json
+"seat": {"type": "string", "title": "Seat rule", "x-solidcraft-rule": "seats"}
+```
+
+The field holds a rule's name, or nothing (or `""`) for the active rule. The run gets it resolved,
+`{"name": "Loose", "values": {"clearance": 0.05, "style": "chamfered", "chamfer": 0.1}}`, numbers
+worked out as other number fields are (mm, degrees). A feature the entry made runs again when the
+rule it picks resolves to other values: the rule is edited, a parameter it reads changes, or (for
+the active rule) another rule becomes active.
+
+`plugin.rules {plugin, type?}` lists the rules with their expressions and values and the active
+one; `plugin.manage_rule {plugin, type, name, values?, from?, rename?, delete?, active?}` adds,
+edits, copies, renames, deletes or activates one, checking the values against the schema. Both
+work headless (CLI, MCP, scripts), and an edit is one undo step with the runs it causes. A running
+plugin reads rules with `plugin.rules` when its manifest lists it in `runtime.commands`.
+
 ### Per-user settings (`user-storage@0.1`)
 
 Add `"user-storage@0.1"` beside `"commands@0.2"` or `"formats@0.2"` in the manifest's

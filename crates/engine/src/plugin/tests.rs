@@ -1591,6 +1591,86 @@ mod native {
         std::fs::remove_dir_all(&fixture.0).unwrap();
     }
 
+    /// Plugin rules: a plugin's rule type lists its default rule until the design has rules; rules
+    /// are added, copied from a starter rule, checked against the schema and made active; the
+    /// active rule's number is a parameter; a feature runs again when the rule it picks (by name,
+    /// or the active one) resolves to other values, and not for a rule it doesn't pick; one undo
+    /// takes an edit back; and the rules are saved with the design.
+    #[test]
+    fn plugin_rules_are_managed_and_run_again_the_features_that_pick_them() {
+        let fixture = Fixture::new("call $box");
+        let mut m = manifest();
+        m["runtime"]["rules"] = json!({"seats": {
+            "title": "Bearing seats",
+            "schema": {"type": "object", "properties": {
+                "clearance": {"type": "number", "unit": "mm", "minimum": 0, "default": 0.02},
+                "style": {"type": "string", "enum": ["plain", "chamfered"], "default": "plain"}
+            }},
+            "default_rule": {"name": "Normal"},
+            "starter_rules": [{"name": "Tight", "values": {"clearance": 0.005}}]
+        }});
+        m["runtime"]["entries"] =
+            json!([{"name": "make", "input_schema": {"type": "object", "properties": {"seat": {"type": "string", "x-solidcraft-rule": "seats"}}}}]);
+        std::fs::write(fixture.0.join("sample/plugin.json"), m.to_string()).unwrap();
+        let mut s = Session::default();
+        fixture.install(&mut s, json!({}));
+        let rules = |s: &mut Session| s.execute("plugin.rules", &json!({"plugin": "sample", "type": "seats"})).unwrap()["types"][0].clone();
+        let listed = rules(&mut s);
+        assert_eq!(listed["active"], "Normal");
+        assert_eq!(listed["rules"][0]["default"], true);
+        assert_eq!(listed["rules"][0]["values"], json!({"clearance": 0.02, "style": "plain"}));
+
+        let manage = |s: &mut Session, p: Value| {
+            let mut params = json!({"plugin": "sample", "type": "seats"});
+            params.as_object_mut().unwrap().extend(p.as_object().unwrap().clone());
+            s.execute("plugin.manage_rule", &params)
+        };
+        s.execute("parameters.add", &json!({"name": "gap", "expression": "0.01 mm"})).unwrap();
+        manage(&mut s, json!({"name": "Loose", "values": {"clearance": "gap * 4", "style": "chamfered"}, "active": true})).unwrap();
+        manage(&mut s, json!({"name": "Tight", "from": "Tight"})).unwrap();
+        let listed = rules(&mut s);
+        assert_eq!(listed["active"], "Loose");
+        let names: Vec<&str> = listed["rules"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Loose", "Tight"]);
+        assert_eq!(listed["rules"][0]["expressions"]["clearance"], "gap * 4");
+        assert!((listed["rules"][0]["values"]["clearance"].as_f64().unwrap() - 0.04).abs() < 1e-9, "{listed}");
+        assert_eq!(listed["rules"][1]["values"]["clearance"], 0.005);
+        let parameter = |s: &Session| s.doc.param_values().0.get("sample_seats_clearance").map(|v| v.v);
+        assert!(parameter(&s).is_some_and(|v| (v - 0.04).abs() < 1e-9), "the active rule's number is a parameter");
+        for refused in [json!({"depth": 1}), json!({"style": "knurled"}), json!({"clearance": "-1 mm"})] {
+            assert!(manage(&mut s, json!({"name": "Loose", "values": refused})).is_err(), "{refused}");
+        }
+        assert!(manage(&mut s, json!({"name": "Odd", "from": "Missing"})).is_err(), "no rule to start from");
+
+        let active = s.execute("plugin.feature", &json!({"plugin": "sample", "entry": "make", "params": {}})).unwrap()["feature"].as_u64().unwrap();
+        let tight = s.execute("plugin.feature", &json!({"plugin": "sample", "entry": "make", "params": {"seat": "Tight"}})).unwrap()["feature"]
+            .as_u64()
+            .unwrap();
+        assert!(active != tight);
+        // How far the ids moved: one feature's run again moves them by `one`.
+        let moved = |s: &mut Session, p: Value| {
+            let before = s.doc.next_id;
+            manage(s, p).unwrap();
+            s.doc.next_id - before
+        };
+        let one = moved(&mut s, json!({"name": "Tight", "values": {"clearance": 0.006}}));
+        assert!(one > 0, "the feature picking Tight ran again");
+        assert_eq!(moved(&mut s, json!({"name": "Loose", "values": {"style": "plain"}})), one, "only the one picking the active rule");
+        assert_eq!(moved(&mut s, json!({"name": "Spare"})), 0, "a rule nobody picks runs nothing");
+        assert_eq!(moved(&mut s, json!({"name": "Tight", "active": true})), one, "the active rule is another now");
+        let before = s.doc.next_id;
+        s.execute("parameters.change", &json!({"name": "gap", "expression": "0.02 mm"})).unwrap();
+        assert_eq!(s.doc.next_id, before, "gap is read by Loose, which nothing picks now");
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(rules(&mut s)["active"], "Loose", "one undo takes back one rule edit");
+        let opened = solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap();
+        assert_eq!(opened.plugin_rules, s.doc.plugin_rules);
+        manage(&mut s, json!({"name": "Spare", "delete": true})).unwrap();
+        assert!(manage(&mut s, json!({"name": "Spare", "delete": true})).is_err());
+        std::fs::remove_dir_all(&fixture.0).unwrap();
+    }
+
     /// A feature made while a component was active runs again into that component, whichever is
     /// active when the parameter changes: its new output is where the old one was.
     #[test]

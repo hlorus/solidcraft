@@ -182,6 +182,9 @@ impl Document {
                 found.take(e, Reads::Typed(k));
             }
         }
+        for (_, e) in next.rule_exprs_mut() {
+            found.take(e, Reads::Inferred);
+        }
         for plane in next.canvases.iter_mut().map(|c| &mut c.plane).chain(next.assembly.mirrors.iter_mut().map(|m| &mut m.plane)) {
             plane.walk_exprs_mut(&mut |(_, e, kind, _)| found.take_expr(e, Reads::Typed(kind)));
         }

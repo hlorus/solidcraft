@@ -2806,3 +2806,72 @@ fn a_screen_frame_is_at_most_the_declared_size_with_four_bytes_a_pixel() {
     assert!(screen::Frame { width: 2, height: 2, rgba: vec![0; 15] }.check(&spec).is_err());
     assert!(screen::Frame { width: 0, height: 2, rgba: Vec::new() }.check(&spec).is_err());
 }
+
+/// A plugin declares rule types: a schema in the entry-form subset without picks or handles,
+/// a default rule and starter rules that fit it, and entries that pick them by type.
+#[test]
+fn rule_types_are_declared_checked_and_picked_by_entries() {
+    let seats = json!({
+        "title": "Bearing seat rules",
+        "description": "Clearance and edge of every bearing seat",
+        "ribbon": true,
+        "schema": {"type": "object", "properties": {
+            "clearance": {"type": "number", "unit": "mm", "minimum": 0, "default": 0.02},
+            "style": {"type": "string", "enum": ["plain", "chamfered"], "default": "plain"},
+            "chamfer": {"type": "number", "unit": "mm", "default": 0.1, "x-solidcraft-visible-when": {"field": "style", "eq": "chamfered"}},
+            "sizes": {"type": "array", "items": {"type": "object", "properties": {"bore": {"type": "number"}, "fit": {"type": "number"}}}}
+        }},
+        "default_rule": {"name": "Normal", "values": {"clearance": 0.02}},
+        "starter_rules": [{"name": "Tight", "values": {"clearance": 0.005}}, {"name": "Loose", "values": {"clearance": 0.05, "style": "chamfered"}}]
+    });
+    let with = |rules: Value, schema: Value| {
+        let mut value = manifest();
+        value["runtime"]["rules"] = rules;
+        value["runtime"]["entries"] = json!([{"name": "make", "input_schema": schema}]);
+        parse(&value)
+    };
+    let picker = json!({"type": "object", "properties": {"rule": {"type": "string", "x-solidcraft-rule": "seats"}}});
+    let parsed = with(json!({"seats": seats}), picker.clone()).unwrap();
+    let rules = &parsed.runtime.unwrap().rules;
+    assert_eq!(rules["seats"].default_rule.name, "Normal");
+    assert_eq!(rules["seats"].starter_rules.len(), 2);
+
+    let refused = |rules: Value, schema: Value, needle: &str| {
+        let error = with(rules, schema).unwrap_err().to_string();
+        assert!(error.contains(needle), "{needle:?} not in {error}");
+    };
+    let mut changed = seats.clone();
+    changed["schema"]["properties"]["clearance"]["x-solidcraft-handle"] = json!({"kind": "arrow"});
+    refused(json!({"seats": changed}), picker.clone(), "x-solidcraft-handle");
+    let mut changed = seats.clone();
+    changed["schema"]["properties"]["sizes"]["items"]["properties"]["at"] = json!({"type": "array", "x-solidcraft-selection": {"accept": ["face"]}});
+    refused(json!({"seats": changed}), picker.clone(), "x-solidcraft-selection");
+    let mut changed = seats.clone();
+    changed["default_rule"]["values"]["depth"] = json!(1);
+    refused(json!({"seats": changed}), picker.clone(), "default_rule.values.depth");
+    let mut changed = seats.clone();
+    changed["default_rule"]["values"]["style"] = json!("knurled");
+    refused(json!({"seats": changed}), picker.clone(), "default_rule.values.style");
+    let mut changed = seats.clone();
+    changed["starter_rules"][1]["name"] = json!(" tight ");
+    refused(json!({"seats": changed}), picker.clone(), "listed twice");
+    let mut changed = seats.clone();
+    changed["extra"] = json!(1);
+    refused(json!({"seats": changed}), picker.clone(), "extra");
+    refused(json!({"Seats": seats}), picker.clone(), "not a valid name");
+    refused(
+        json!({"seats": seats}),
+        json!({"type": "object", "properties": {"rule": {"type": "string", "x-solidcraft-rule": "fits"}}}),
+        "unknown rule type `fits`",
+    );
+    refused(
+        json!({"seats": seats}),
+        json!({"type": "object", "properties": {"rule": {"type": "number", "x-solidcraft-rule": "seats"}}}),
+        "string property",
+    );
+    refused(
+        json!({"seats": seats}),
+        json!({"type": "object", "properties": {"rows": {"type": "array", "items": {"type": "object", "properties": {"rule": {"type": "string", "x-solidcraft-rule": "seats"}}}}}}),
+        "top-level property",
+    );
+}

@@ -402,6 +402,7 @@ impl Document {
             || self.text_param(n).is_some()
             || self.features.iter().any(|f| f.param_names.iter().any(|x| x == n))
             || self.is_driven_param(n)
+            || self.is_rule_param(n)
     }
 
     /// Every name a parameter, a text parameter or a feature input has (the names `name_taken` refuses), to gather once:
@@ -413,7 +414,8 @@ impl Document {
 
     /// The first of `base`, `base2`, `base3`, … that no parameter or feature input has.
     fn free_name(&self, base: &str) -> String {
-        let taken: std::collections::HashSet<&str> = self.taken_names().collect();
+        let rule_params: Vec<String> = self.rule_param_defs().into_iter().map(|p| p.name).collect();
+        let taken: std::collections::HashSet<&str> = self.taken_names().chain(rule_params.iter().map(String::as_str)).collect();
         // One candidate more than there are names, so one of them is free.
         (1..=taken.len() + 1)
             .map(|n| if n == 1 { base.to_string() } else { format!("{base}{n}") })
@@ -1312,6 +1314,8 @@ impl Document {
                 slot += 1;
             });
         }
+        // The active plugin rules' numbers (read-only: they change with the rule).
+        v.extend(self.rule_param_defs());
         v
     }
 
@@ -1581,6 +1585,11 @@ impl Document {
         for r in &self.plastic.rules {
             for (field, _, _) in r.fields().into_iter().filter(|(f, e, _)| rule_uses(f, e)) {
                 out.push(ParamUser::Rule { kind: "plastic".into(), name: r.name.clone(), field: field.into() });
+            }
+        }
+        for (plugin, kind, rule, field, e) in self.rule_exprs() {
+            if expr::references(e).iter().any(|r| r == name) {
+                out.push(ParamUser::Rule { kind: format!("{plugin} {kind}"), name: rule.into(), field: field.into() });
             }
         }
         for c in &self.canvases {
@@ -1888,6 +1897,13 @@ impl Document {
         let rules = self.sheet.rules.iter_mut().flat_map(|r| r.fields_mut()).chain(self.plastic.rules.iter_mut().flat_map(|r| r.fields_mut()));
         // `Thickness` outside a rule's own thickness is the rule's, not the parameter (#9623).
         for (_, e) in rules.filter(|(field, _)| old != "Thickness" || *field == "thickness") {
+            let r = rename(e, old, new);
+            if r != *e {
+                *e = r;
+                n += 1;
+            }
+        }
+        for (_, e) in self.rule_exprs_mut() {
             let r = rename(e, old, new);
             if r != *e {
                 *e = r;
