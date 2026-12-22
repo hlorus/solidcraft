@@ -1005,11 +1005,12 @@ fn srgb_encode(c: vec3<f32>) -> vec3<f32> {
 }
 
 /// The studio light summed in linear light, encoded once (#7974): the key and the eye fill as in
-/// [`lit_color`], over a sky fill that grows as the face turns up, and the 4% every dielectric
+/// [`lit_color`], over a sky fill that grows as the face turns up on screen (`screen_up`, so an
+/// underside seen from below is not left in the dark), and the 4% every dielectric
 /// reflects of that sky (a little more toward grazing), so a near-black face keeps a gradient. The sky
 /// and the fill are what ambient occlusion (`visibility`) takes away. sRGB out.
 fn sky_lit(base: vec3<f32>, n: vec3<f32>, diff: f32, fill: f32, visibility: f32) -> vec3<f32> {
-    let up = dot(n, normalize(u.sky.xyz)) * 0.5 + 0.5;
+    let up = dot(n, screen_up(normalize(u.back.xyz))) * 0.5 + 0.5;
     let sky = mix(0.18, 0.42, up);
     // Schlick's rise toward grazing, tempered so mid-tones only gain a soft rim.
     let fresnel = 0.04 + 0.2 * pow(1.0 - fill, 5.0);
@@ -1214,8 +1215,8 @@ fn brushing(p: vec3<f32>, n: vec3<f32>, metallic: f32, roughness: f32, turn_at: 
 /// An opaque face with a material finish, lit by the studio (image-based, split-sum, as the
 /// Khronos glTF Sample Renderer): the PBR appearance's metallic and roughness (`finish_h`), else
 /// a plain dielectric of roughness 0.5 (a product choice: satin). The studio turns with
-/// the viewer (its frame is the view's, kept level: `front` toward the eye), so whatever faces the
-/// eye is lit the same from any orbit angle. Ambient occlusion (`visibility`) shades the diffuse
+/// the viewer (its frame is the view's: `front` toward the eye, its sky up on screen), so whatever
+/// faces the eye is lit the same from any orbit angle, an underside seen from below too. Ambient occlusion (`visibility`) shades the diffuse
 /// light and, by Lagarde's approximation, the specular (Filament). Khronos PBR Neutral, then
 /// encoded as `lit_color` does.
 fn finished(i: TOut, n: vec3<f32>, visibility: f32, base: vec4<f32>) -> vec4<f32> {
@@ -1230,7 +1231,7 @@ fn finished(i: TOut, n: vec3<f32>, visibility: f32, base: vec4<f32>) -> vec4<f32
     var v = back;
     if (u.eye.w > 0.5) { v = normalize(u.eye.xyz - i.wp); }
     let nv = clamp(dot(n, v), 0.0, 1.0);
-    let up = normalize(u.sky.xyz);
+    let up = screen_up(back);
     var front = back - up * dot(back, up);
     if (dot(front, front) < 1e-6) { front = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(up.x) > 0.9); }
     front = normalize(front);
@@ -1267,10 +1268,15 @@ fn finished(i: TOut, n: vec3<f32>, visibility: f32, base: vec4<f32>) -> vec4<f32
 /// projection mixes in along the view (an off-centre frustum); `raster::Light` is the CPU's.
 fn key_light(v: vec3<f32>) -> vec3<f32> {
     let r = vec3<f32>(u.vp[0][0], u.vp[1][0], u.vp[2][0]);
-    let up = vec3<f32>(u.vp[0][1], u.vp[1][1], u.vp[2][1]);
     let right = normalize(r - v * dot(r, v));
-    let above = normalize(up - v * dot(up, v));
-    return normalize(right * -0.071 + above * 0.694 + v * 0.858);
+    return normalize(right * -0.071 + screen_up(v) * 0.694 + v * 0.858);
+}
+
+/// The world direction that is up on screen in a view looking along `-v`: `vp`'s second row, less
+/// what the projection mixes in along the view. The sky fill and the studio take it as their up.
+fn screen_up(v: vec3<f32>) -> vec3<f32> {
+    let up = vec3<f32>(u.vp[0][1], u.vp[1][1], u.vp[2][1]);
+    return normalize(up - v * dot(up, v));
 }
 
 /// [`lit`] in a colour of its own: a whole highlighted body is lit in its colour lifted by the
