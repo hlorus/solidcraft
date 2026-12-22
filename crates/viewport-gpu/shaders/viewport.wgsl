@@ -1005,12 +1005,12 @@ fn srgb_encode(c: vec3<f32>) -> vec3<f32> {
 }
 
 /// The studio light summed in linear light, encoded once (#7974): the key and the eye fill as in
-/// [`lit_color`], over a sky fill that grows as the face turns up on screen (`screen_up`, so an
-/// underside seen from below is not left in the dark), and the 4% every dielectric
+/// [`lit_color`], over a sky fill that grows as the face turns up (`light_up`, so an underside
+/// seen from below is not left in the dark), and the 4% every dielectric
 /// reflects of that sky (a little more toward grazing), so a near-black face keeps a gradient. The sky
 /// and the fill are what ambient occlusion (`visibility`) takes away. sRGB out.
 fn sky_lit(base: vec3<f32>, n: vec3<f32>, diff: f32, fill: f32, visibility: f32) -> vec3<f32> {
-    let up = dot(n, screen_up(normalize(u.back.xyz))) * 0.5 + 0.5;
+    let up = dot(n, light_up(normalize(u.back.xyz))) * 0.5 + 0.5;
     let sky = mix(0.18, 0.42, up);
     // Schlick's rise toward grazing, tempered so mid-tones only gain a soft rim.
     let fresnel = 0.04 + 0.2 * pow(1.0 - fill, 5.0);
@@ -1231,7 +1231,7 @@ fn finished(i: TOut, n: vec3<f32>, visibility: f32, base: vec4<f32>) -> vec4<f32
     var v = back;
     if (u.eye.w > 0.5) { v = normalize(u.eye.xyz - i.wp); }
     let nv = clamp(dot(n, v), 0.0, 1.0);
-    let up = screen_up(back);
+    let up = light_up(back);
     var front = back - up * dot(back, up);
     if (dot(front, front) < 1e-6) { front = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(up.x) > 0.9); }
     front = normalize(front);
@@ -1272,8 +1272,16 @@ fn key_light(v: vec3<f32>) -> vec3<f32> {
     return normalize(right * -0.071 + screen_up(v) * 0.694 + v * 0.858);
 }
 
+/// Up for the sky fill and the studio in a view looking along `-v`: the world's up as the home
+/// (iso) view sees it, the screen's up tipped toward the eye by the iso view's 35.26°. The home
+/// view is lit as before and any other view as it is, so a face toward the eye still reflects the
+/// studio's sky, not its horizon.
+fn light_up(v: vec3<f32>) -> vec3<f32> {
+    return normalize(screen_up(v) * 0.8165 + v * 0.5774);
+}
+
 /// The world direction that is up on screen in a view looking along `-v`: `vp`'s second row, less
-/// what the projection mixes in along the view. The sky fill and the studio take it as their up.
+/// what the projection mixes in along the view (an off-centre frustum).
 fn screen_up(v: vec3<f32>) -> vec3<f32> {
     let up = vec3<f32>(u.vp[0][1], u.vp[1][1], u.vp[2][1]);
     return normalize(up - v * dot(up, v));
