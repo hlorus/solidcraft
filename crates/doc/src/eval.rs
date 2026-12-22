@@ -11631,6 +11631,7 @@ impl Model {
         if previous.features.len() != doc.features.len()
             || previous.sheet != doc.sheet
             || previous.plastic != doc.plastic
+            || previous.plugin_rules != doc.plugin_rules
             || previous.canvases != doc.canvases
             || previous.occurrences != doc.occurrences
             || previous.assembly != doc.assembly

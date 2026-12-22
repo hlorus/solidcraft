@@ -95,6 +95,7 @@ pub mod occurrence_mirror;
 mod occurrence_tree;
 mod params;
 pub mod plugin_feature;
+pub mod plugin_rules;
 pub use plugin_feature::PluginRun;
 pub mod interfaces;
 pub use interfaces::{Imprint, ImprintKind, ImprintRun, Interface};

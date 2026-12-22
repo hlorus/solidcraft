@@ -6849,6 +6849,9 @@ pub struct Document {
     /// Plastic rules.
     #[serde(default, skip_serializing_if = "crate::plastic::PlasticSettings::is_empty")]
     pub plastic: crate::plastic::PlasticSettings,
+    /// Plugin rules, by plugin and rule type ([`crate::plugin_rules`]).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub plugin_rules: crate::plugin_rules::PluginRules,
     /// Components that are standard parts (by component id): what to rebuild them from.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub parts: std::collections::BTreeMap<u64, StandardPart>,
@@ -7353,6 +7356,7 @@ impl Document {
             cable_routes: Vec::new(),
             sheet: Default::default(),
             plastic: Default::default(),
+            plugin_rules: Default::default(),
             configs: Default::default(),
             parts: Default::default(),
             gears: Default::default(),
