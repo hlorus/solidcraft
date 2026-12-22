@@ -7634,6 +7634,7 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         cable_routes,
         sheet,
         plastic,
+        plugin_rules,
         parts,
         gears,
         interfaces,
@@ -7703,6 +7704,7 @@ fn same_but_features(a: &Document, b: &Document) -> bool {
         && *cable_routes == b.cable_routes
         && *sheet == b.sheet
         && *plastic == b.plastic
+        && *plugin_rules == b.plugin_rules
         && *parts == b.parts
         && *gears == b.gears
         && *interfaces == b.interfaces

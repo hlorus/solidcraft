@@ -1107,6 +1107,7 @@ fn same_geometry_inputs(a: &Document, b: &Document) -> bool {
         drawings: _,
         sheet,
         plastic,
+        plugin_rules,
         parts,
         gears,
         // Read by the engine when it makes an interface's holes, which then build on their own.
@@ -1182,6 +1183,7 @@ fn same_geometry_inputs(a: &Document, b: &Document) -> bool {
         && components.iter().zip(&b.components).all(|(a, b)| same_eval_component(a, b))
         && *sheet == b.sheet
         && *plastic == b.plastic
+        && *plugin_rules == b.plugin_rules
         && *parts == b.parts
         && *gears == b.gears
         && *links == b.links
