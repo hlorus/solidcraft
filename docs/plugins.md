@@ -846,9 +846,14 @@ items in the order the person left them.
   field's shown value: a choice's title, a number with its unit. A hidden field shows nothing.
   Without it, a box shows the item's kind, or only its number.
 - A problem in an item is said with the list's title and the item's number ("Sections 2: Length").
+- A number field of an item may have an `x-solidcraft-handle`, giving each item its own handle in
+  the view. The preview's `handles` names it by its path, `<list>.<index>.<field>` with the index
+  counted from 0 in the list's current order: `"handles": {"sections.1.length": {"origin": [0, 0, 2],
+  "axis": [0, 0, 1]}}` places the second item's Length arrow. Dragging it sets that item's value only.
 
 The manifest is refused when `x-solidcraft-item-title` is not text of at most 200 characters or is
-not on a list, or when `x-solidcraft-item-kind` does not name a string choice of the list's items.
+not on a list, when `x-solidcraft-item-kind` does not name a string choice of the list's items, or
+when an item's `x-solidcraft-handle` is not `{"kind": "arrow"}` or `{"kind": "ring"}` on a number field.
 
 ### Font fields
 

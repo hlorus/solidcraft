@@ -3711,31 +3711,42 @@ pub(crate) fn previewed(app: &SolveApp) -> Option<u64> {
 }
 
 /// The number fields with a handle in the view of the previewed dialog, shown and enabled, each
-/// with its value: (key, kind, value).
+/// with its value: (key, kind, value). A list item's field is keyed by its path,
+/// `<list>.<index>.<field>` (`sides.0.distance`), its index counted from 0 in the list's order.
 pub(crate) fn handle_fields(app: &SolveApp) -> Vec<(String, HandleKind, f64)> {
     let Some(id) = previewed(app) else { return Vec::new() };
     let Some(fields) = app.plugin_menu.dialogs.iter().find(|d| d.id == id).and_then(|d| d.fields.as_ref()) else { return Vec::new() };
-    fields
-        .iter()
-        .filter(|(field, _)| field.visible && field.enabled)
-        .filter_map(|(field, input)| {
-            let kind = field.layout.handle?;
-            let value = match input {
-                Input::Number(v) => *v,
-                Input::Integer(i) => *i as f64,
-                _ => return None,
-            };
-            Some((field.key.clone(), kind, value))
-        })
-        .collect()
+    let mut out = Vec::new();
+    handle_fields_in(fields, "", &mut out);
+    out
+}
+
+fn handle_fields_in(fields: &[(Field, Input)], prefix: &str, out: &mut Vec<(String, HandleKind, f64)>) {
+    for (field, input) in fields.iter().filter(|(field, _)| field.visible && field.enabled) {
+        let value = match input {
+            Input::Number(v) => *v,
+            Input::Integer(i) => *i as f64,
+            Input::List(rows) => {
+                for (index, row) in rows.iter().enumerate() {
+                    handle_fields_in(&row.fields, &format!("{prefix}{}.{index}.", field.key), out);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if let Some(kind) = field.layout.handle {
+            out.push((format!("{prefix}{}", field.key), kind, value));
+        }
+    }
 }
 
 /// Set the number field `key` of dialog `id` to `value`, kept within its schema's limits (a
-/// whole number rounded), as typing it would; the preview follows.
+/// whole number rounded), as typing it would; the preview follows. A list item's field is named by
+/// its path, as [`handle_fields`] lists it.
 pub(crate) fn set_number(app: &mut SolveApp, id: u64, key: &str, value: f64) {
     let Some(dialog) = app.plugin_menu.dialogs.iter_mut().find(|dialog| dialog.id == id) else { return };
     let Some(fields) = dialog.fields.as_mut() else { return };
-    let Some((field, input)) = fields.iter_mut().find(|(field, _)| field.key == key) else { return };
+    let Some((field, input)) = number_at(fields, key) else { return };
     match &field.kind {
         Kind::Number { min, max, exclusive_min, exclusive_max, .. } => {
             let mut v = value;
@@ -3766,6 +3777,19 @@ pub(crate) fn set_number(app: &mut SolveApp, id: u64, key: &str, value: f64) {
         _ => return,
     }
     field.edited = true;
+}
+
+/// The field `key` names: a field of `fields`, or `<list>.<index>.<field>` inside a list's item.
+fn number_at<'a>(fields: &'a mut [(Field, Input)], key: &str) -> Option<&'a mut (Field, Input)> {
+    if let Some(at) = fields.iter().position(|(field, _)| field.key == key) {
+        return fields.get_mut(at);
+    }
+    let (list, rest) = key.split_once('.')?;
+    let (index, inner) = rest.split_once('.')?;
+    let index: usize = index.parse().ok()?;
+    let (_, input) = fields.iter_mut().find(|(field, _)| field.key == list)?;
+    let Input::List(rows) = input else { return None };
+    number_at(&mut rows.get_mut(index)?.fields, inner)
 }
 
 fn apply_browsed_folder(app: &mut SolveApp, id: u64, key: &str, path: String) {
