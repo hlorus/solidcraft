@@ -1260,6 +1260,19 @@ fn finished(i: TOut, n: vec3<f32>, visibility: f32, base: vec4<f32>) -> vec4<f32
     return vec4<f32>(srgb_encode(mapped), base.a);
 }
 
+/// The key light of a view looking along `-v`: above and beside the eye on screen, turning with
+/// the camera, so a model is lit alike from every side (seen from below too). It is the light the
+/// home (iso) view always had: 0.8 toward the eye plus (-0.3, 0.2, 0.6) in the world, taken in
+/// that view's right, up and back. Right and up are `vp`'s first two rows, less what the
+/// projection mixes in along the view (an off-centre frustum); `raster::Light` is the CPU's.
+fn key_light(v: vec3<f32>) -> vec3<f32> {
+    let r = vec3<f32>(u.vp[0][0], u.vp[1][0], u.vp[2][0]);
+    let up = vec3<f32>(u.vp[0][1], u.vp[1][1], u.vp[2][1]);
+    let right = normalize(r - v * dot(r, v));
+    let above = normalize(up - v * dot(up, v));
+    return normalize(right * -0.071 + above * 0.694 + v * 0.858);
+}
+
 /// [`lit`] in a colour of its own: a whole highlighted body is lit in its colour lifted by the
 /// hover amount, or in the selection colour, from the model's own plan triangles. `finish`: an
 /// opaque face, which takes its material finish (`finished`) where the viewport shows them.
@@ -1295,7 +1308,7 @@ fn lit_color(i: TOut, visibility: f32, base: vec4<f32>, finish: bool) -> vec4<f3
             return finished(i, n, visibility, base);
         }
     }
-    let key = normalize(v * 0.8 + vec3<f32>(-0.3, 0.2, 0.6));
+    let key = key_light(v);
     let diff = max(dot(n, key), 0.0);
     let fill = max(dot(n, v), 0.0);
     let h = normalize(key + v);

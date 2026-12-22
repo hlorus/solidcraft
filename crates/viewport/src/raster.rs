@@ -80,10 +80,23 @@ pub(crate) struct Light {
 }
 
 impl Light {
-    pub(crate) fn new(view_dir: Vec3) -> Self {
-        let key = (view_dir * 0.8 + Vec3::new(-0.3, 0.2, 0.6)).normalized().unwrap_or(view_dir);
+    /// The light of a view whose screen right and up are `right` and `up`: the key stays above
+    /// and beside the eye on screen as the camera turns, so a model is lit alike from every side
+    /// (seen from below too). It is the light the home (iso) view always had, 0.8 toward the eye
+    /// plus (-0.3, 0.2, 0.6) in the world, taken in that view's right, up and back. The GPU's is
+    /// `key_light` in viewport.wgsl.
+    pub(crate) fn new(view_dir: Vec3, right: Vec3, up: Vec3) -> Self {
+        let key = (right * -0.071 + up * 0.694 + view_dir * 0.858).normalized().unwrap_or(view_dir);
         let half = (key + view_dir).normalized().unwrap_or(view_dir);
         Self { view_dir, key, half }
+    }
+
+    /// [`Light::new`] for a view known only by its direction: screen up is the world's +Z as an
+    /// upright camera has it (+Y looking straight up or down).
+    pub(crate) fn upright(view_dir: Vec3) -> Self {
+        let world_up = if view_dir.z.abs() > 0.999 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::Z };
+        let up = (world_up - view_dir * world_up.dot(view_dir)).normalized().unwrap_or(Vec3::Z);
+        Self::new(view_dir, up.cross(view_dir), up)
     }
 
     pub(crate) fn shade(&self, n: Vec3, base: [f64; 3]) -> [f64; 3] {
@@ -99,7 +112,7 @@ impl Light {
 /// The CPU rasterizer's shading of colour `base` (linear 0..1) on a surface with normal `n` seen
 /// along `view_dir`: the light every picture without a GPU is lit by.
 pub fn shade(n: Vec3, view_dir: Vec3, base: [f64; 3]) -> [f64; 3] {
-    Light::new(view_dir).shade(n, base)
+    Light::upright(view_dir).shade(n, base)
 }
 
 /// Render a scene with the camera into an RGBA canvas of `w × h` pixels.
@@ -135,8 +148,8 @@ fn render_over(scene: &Scene, cam: &Camera, w: usize, h: usize, (top, bot): (Rgb
         }
         Some([(q[0] / q[3] + 1.0) * 0.5 * sw as f64, (1.0 - q[1] / q[3]) * 0.5 * sh as f64, q[2] / q[3]])
     };
-    let view_dir = cam.back();
-    let light = Light::new(view_dir);
+    let (right, up, view_dir) = cam.basis();
+    let light = Light::new(view_dir, right, up);
     // Where the section cap is the visible surface: the depth of the section plane on that
     // pixel's view ray. Written into the depth buffer once the solids are drawn, so the cut face
     // hides edges inside the body (holes, far corners) instead of showing them like a pane of
@@ -641,6 +654,30 @@ mod tests {
         // A segment lying on a plane stays, within the slack.
         let on = clip_segment(Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.0, 5.0, 0.0), &both, 1e-9);
         assert_eq!(on, Some((Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.0, 5.0, 0.0))));
+    }
+
+    /// The key light turns with the camera: the face toward the eye is lit alike from every
+    /// standard view, the bottom too, and the home (iso) view keeps the light it always had.
+    #[test]
+    fn the_key_light_turns_with_the_camera() {
+        let light = |view: StandardView| {
+            let mut cam = Camera::default();
+            cam.set_view(view);
+            let (right, up, back) = cam.basis();
+            (Light::new(back, right, up), back)
+        };
+        let facing = |view: StandardView| {
+            let (l, back) = light(view);
+            l.shade(back, [0.5; 3])
+        };
+        let top = facing(StandardView::Top);
+        for view in [StandardView::Bottom, StandardView::Front, StandardView::Back, StandardView::Left, StandardView::Right, StandardView::Iso] {
+            let c = facing(view);
+            assert!((0..3).all(|k| (c[k] - top[k]).abs() < 1e-9), "{view:?}: {c:?}, from the top {top:?}");
+        }
+        let (home, back) = light(StandardView::Iso);
+        let before = (back * 0.8 + Vec3::new(-0.3, 0.2, 0.6)).normalized().unwrap();
+        assert!((home.key - before).len() < 2e-3, "{:?} {before:?}", home.key);
     }
 
     #[test]
