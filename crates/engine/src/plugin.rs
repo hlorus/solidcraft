@@ -840,10 +840,16 @@ pub(crate) fn run_installed(
     Ok(InstalledRun { approval, version, title, result })
 }
 
+/// The manifest of the installed plugin `id`.
+pub(crate) fn installed_manifest(session: &Session, id: &str) -> Result<craft_plugin::Manifest> {
+    let folder = import::package_folders(session).remove(id).ok_or_else(|| error(format!("plugin `{id}` is not installed")))?;
+    Ok(with_installed(session, &folder, || read_package(&folder))?.manifest)
+}
+
 /// `params` with each string the schema types `number` or `integer` replaced by its value, an
 /// expression of the design's parameters: a length (`unit` mm) in mm, an angle (`unit` deg) in
 /// degrees, an integer rounded.
-fn with_values(doc: &solidcraft_doc::Document, schema: &Value, params: &Value, at: &str) -> Result<Value> {
+pub(crate) fn with_values(doc: &solidcraft_doc::Document, schema: &Value, params: &Value, at: &str) -> Result<Value> {
     use solidcraft_doc::expr::Kind;
     let ty = schema.get("type").and_then(Value::as_str);
     Ok(match (params, ty) {
@@ -1066,6 +1072,9 @@ fn run_package(
         None
     };
     let params = prepared.as_ref().unwrap_or(params);
+    // A rule picker's field gets the rule it picks, resolved (`plugin_rules`).
+    let resolved = crate::cmd::plugin_rules::resolve_pickers(&session.doc, &package.manifest, &declared.input_schema, params)?;
+    let params = resolved.as_ref().unwrap_or(params);
     let input_folders = folders::for_entry(session, &package, entry, params, consent.as_ref())?;
     #[cfg(all(feature = "plugins", any(target_arch = "x86_64", target_arch = "aarch64")))]
     {

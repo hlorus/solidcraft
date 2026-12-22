@@ -203,7 +203,10 @@ pub(crate) fn rerun_changed(s: &mut Session, before: &Document) -> Result<()> {
     for id in rows {
         let changed = s.doc.changed_params(before);
         let Some(run) = s.doc.plugin_run(id).cloned() else { continue };
-        if !run.inputs().iter().any(|name| changed.contains(name)) {
+        // A rule its input picks can change too: its values, the parameters its numbers read, or
+        // which rule is active (asked only when the rules or the parameters changed).
+        let rules = (!changed.is_empty() || s.doc.plugin_rules != before.plugin_rules) && super::plugin_rules::rules_changed(s, before, &run);
+        if !rules && !run.inputs().iter().any(|name| changed.contains(name)) {
             continue;
         }
         if let Err(e) = remake(s, id, run)

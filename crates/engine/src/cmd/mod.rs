@@ -298,6 +298,7 @@ pub(crate) mod open_saved_model;
 mod parts;
 mod plugin;
 pub(crate) mod plugin_feature;
+pub(crate) mod plugin_rules;
 #[cfg(test)]
 pub(crate) use plugin::shared_corners as plugin_shared_corners;
 mod plugin_storage;
@@ -884,6 +885,7 @@ fn gather_command_specs() -> Vec<&'static CommandSpec> {
     v.extend(control_net::COMMANDS.iter());
     v.extend(plugin::COMMANDS.iter());
     v.extend(plugin_feature::COMMANDS.iter());
+    v.extend(plugin_rules::COMMANDS.iter());
     v.extend(interfaces::COMMANDS.iter());
     v.extend(plugin_storage::COMMANDS.iter());
     v.extend(construct::COMMANDS.iter());

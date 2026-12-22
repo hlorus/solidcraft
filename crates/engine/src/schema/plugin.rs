@@ -789,3 +789,78 @@ pub struct FeatureResult {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub param_warnings: Vec<String>,
 }
+
+/// `plugin.rules`: a plugin's rule types in the design, their rules and the active ones.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginRulesParams {
+    /// Installed plugin id.
+    pub plugin: String,
+    /// One rule type; omitted: every type the plugin declares.
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PluginRulesResult {
+    pub types: Vec<PluginRuleTypeListed>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PluginRuleTypeListed {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub title: String,
+    /// The active rule's name: the design's, else the plugin's default rule.
+    pub active: String,
+    /// The design's rules; with none, the plugin's default rule alone (`default: true`).
+    pub rules: Vec<PluginRuleListed>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PluginRuleListed {
+    pub name: String,
+    /// As kept: a number's value is its expression.
+    pub expressions: Value,
+    /// Worked out, every field: numbers in their unit (mm, degrees), defaults filled in.
+    pub values: Value,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+}
+
+/// `plugin.manage_rule`: add, edit, copy, rename, delete or activate one of a plugin's rules.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ManagePluginRuleParams {
+    /// Installed plugin id.
+    pub plugin: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The rule: an existing one to change, or a new one.
+    pub name: String,
+    /// Fields to set: a number as a number or an expression of the design's parameters. A new
+    /// rule's other fields come from `from`, else the type's default rule, else the schema.
+    #[serde(default)]
+    pub values: Option<serde_json::Map<String, Value>>,
+    /// A new rule starts as a copy of this one (or a starter rule of the plugin's).
+    #[serde(default)]
+    pub from: Option<String>,
+    /// The rule's new name.
+    #[serde(default)]
+    pub rename: Option<String>,
+    #[serde(default)]
+    pub delete: bool,
+    /// Make it the active rule of its type.
+    #[serde(default)]
+    pub active: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ManagePluginRuleResult {
+    /// The rule's name after the change; none when it was deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    pub active: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_warnings: Vec<String>,
+}
