@@ -80,6 +80,7 @@ pub mod dialog;
 pub mod images;
 mod input;
 pub mod layout;
+pub mod rules;
 mod schema_order;
 mod schema_refs;
 pub mod swatches;
@@ -1034,6 +1035,10 @@ pub struct RuntimeManifest {
     /// runtime declares no entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<screen::ScreenSpec>,
+    /// Rule types, by name: named, design-wide settings the plugin's features share
+    /// ([`rules`]). Missing for existing packages.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rules: BTreeMap<String, rules::RuleType>,
 }
 
 /// A plugin's opt-in ribbon button and the entries its menu lists, in order.
@@ -1098,6 +1103,8 @@ impl RuntimeManifest {
         if self.entries.is_empty() || self.entries.len() > 32 {
             return Err(invalid("runtime.entries", format!("declares {} entries; a plugin has 1 to 32", self.entries.len())));
         }
+        // Before the entries, whose rule pickers name these types.
+        rules::validate(&self.rules)?;
         let mut names = BTreeSet::new();
         for entry in &self.entries {
             // The name as written, quoted and cut short: it comes from an untrusted manifest. A cut
@@ -1135,6 +1142,7 @@ impl RuntimeManifest {
             validate_list_inputs(&entry.input_schema, &field)?;
             directory_read_fields(&entry.input_schema)?;
             conditions::validate_conditions(&entry.input_schema)?;
+            rules::validate_pickers(&entry.input_schema, &field, &self.rules)?;
             if entry.slots.len() > 16
                 || entry.slots.iter().any(|slot| match slot {
                     UiSlot::Menu { name, label } | UiSlot::Ribbon { name, label, .. } => {
@@ -1146,6 +1154,9 @@ impl RuntimeManifest {
             }
         }
         self.validate_ribbon_groups()?;
+        if (self.is_importer() || self.is_exporter()) && !self.rules.is_empty() {
+            return Err(invalid("runtime.rules", "only a command plugin declares rules"));
+        }
         if self.listeners.len() > 16 {
             return Err(invalid("runtime.listeners", "at most 16 distinct listeners"));
         }
