@@ -501,6 +501,43 @@ fn a_handle_field_is_placed_by_the_preview_and_set_within_its_limits() {
     assert!(width.triad.translate && !width.triad.rotate && width.triad.axes == [false, false, true], "an arrow along its axis");
 }
 
+/// A list item's number field with a handle is listed by its path, `<list>.<index>.<field>`, each
+/// item with its own handle where the preview places it, and a drag sets that item's value alone,
+/// within its limits.
+#[test]
+fn each_list_item_has_its_own_handle_keyed_by_its_path() {
+    let mut h = crate::scenario::Harness::new();
+    let mut make = entry("make", "edit", json!([]));
+    make.input_schema = json!({"type":"object","properties":{
+        "sides":{"type":"array","title":"Sides","items":{"type":"object","properties":{
+            "distance":{"type":"number","title":"Distance","default":1,"minimum":0.5,"unit":"mm","x-solidcraft-handle":{"kind":"arrow"}},
+            "label":{"type":"string","title":"Label","default":""}
+        }},"default":[{"distance":2},{"distance":4}]}
+    }});
+    h.app.plugin_menu.listed = vec![listed("blocks", vec![make])];
+    h.app.plugin_menu.loaded = true;
+    open_entry(&mut h.app, 0, 0);
+    let id = h.app.plugin_menu.dialogs.last().unwrap().id;
+    h.app.plugin_menu.previewed = Some(id);
+    let arrow = |key: &str, v: f64| (key.to_string(), HandleKind::Arrow, v);
+    assert_eq!(handle_fields(&h.app), vec![arrow("sides.0.distance", 2.0), arrow("sides.1.distance", 4.0)]);
+
+    set_number(&mut h.app, id, "sides.1.distance", 7.5);
+    set_number(&mut h.app, id, "sides.0.distance", 0.1);
+    assert_eq!(handle_fields(&h.app), vec![arrow("sides.0.distance", 0.5), arrow("sides.1.distance", 7.5)], "each its own, within its minimum");
+    set_number(&mut h.app, id, "sides.2.distance", 9.0);
+    set_number(&mut h.app, id, "sides.0.label", 9.0);
+    assert_eq!(handle_fields(&h.app), vec![arrow("sides.0.distance", 0.5), arrow("sides.1.distance", 7.5)], "no third item, and a text is no number");
+
+    h.app.preview.plugin_result = Some(json!({"handles":{
+        "sides.0.distance":{"origin":[0, 0, 0],"axis":[1, 0, 0]},
+        "sides.1.distance":{"origin":[0, 5, 0],"axis":[0, 1, 0]}
+    }}));
+    let placed = crate::plugin_handles::placed(&h.app);
+    let at: Vec<_> = placed.iter().map(|p| (p.key.as_str(), p.value, [p.triad.center.y, p.axis.y])).collect();
+    assert_eq!(at, vec![("sides.0.distance", 0.5, [0.0, 0.0]), ("sides.1.distance", 7.5, [5.0, 1.0])], "each item's arrow where the preview puts it");
+}
+
 #[test]
 fn entry_dialogs_show_the_entrys_purpose_not_the_plugins_about_line() {
     let mut h = crate::scenario::Harness::new();

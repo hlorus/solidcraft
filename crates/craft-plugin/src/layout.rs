@@ -95,19 +95,17 @@ pub(crate) fn validate(schema: &Value, field: &str) -> Result<()> {
                 return Err(invalid(at(UNIT_FROM), "must be on a number field and name another field of this schema that is a string choice"));
             }
         }
-        if let Some(handle) = property.get(HANDLE) {
-            let number = matches!(property.get("type").and_then(Value::as_str), Some("number" | "integer"));
-            let kind = handle.as_object().filter(|o| o.len() == 1).and_then(|o| o.get("kind")).and_then(Value::as_str);
-            if !number || !matches!(kind, Some("arrow" | "ring")) {
-                return Err(invalid(at(HANDLE), "must be {\"kind\": \"arrow\"} or {\"kind\": \"ring\"} on a number field"));
-            }
-        }
+        check_handle(property, &at(HANDLE))?;
         if let Some(url) = property.get(HELP)
             && !url.as_str().is_some_and(help_url)
         {
             return Err(invalid(at(HELP), format!("must be an https:// link of at most {MAX_URL} characters")));
         }
         let item = property.get("items").filter(|_| property.get("type").and_then(Value::as_str) == Some("array"));
+        // A list item's number field may have a handle too, keyed by its path in the preview.
+        for (name, inner) in item.and_then(|i| i.get("properties")).and_then(Value::as_object).into_iter().flatten() {
+            check_handle(inner, &at(&format!("items.properties.{name}.{HANDLE}")))?;
+        }
         if let Some(title) = property.get(ITEM_TITLE)
             && !(item.is_some() && title.as_str().is_some_and(|t| t.chars().count() <= MAX_ITEM_TITLE && !t.chars().any(char::is_control)))
         {
@@ -122,6 +120,17 @@ pub(crate) fn validate(schema: &Value, field: &str) -> Result<()> {
                 return Err(invalid(at(ITEM_KIND), "must be on a list and name a string choice of its items"));
             }
         }
+    }
+    Ok(())
+}
+
+/// A view handle (`HANDLE`) is an arrow or a ring, and only on a number field.
+fn check_handle(property: &Value, at: &str) -> Result<()> {
+    let Some(handle) = property.get(HANDLE) else { return Ok(()) };
+    let number = matches!(property.get("type").and_then(Value::as_str), Some("number" | "integer"));
+    let kind = handle.as_object().filter(|o| o.len() == 1).and_then(|o| o.get("kind")).and_then(Value::as_str);
+    if !number || !matches!(kind, Some("arrow" | "ring")) {
+        return Err(invalid(at.to_owned(), "must be {\"kind\": \"arrow\"} or {\"kind\": \"ring\"} on a number field"));
     }
     Ok(())
 }

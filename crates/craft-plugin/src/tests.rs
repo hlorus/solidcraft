@@ -906,6 +906,11 @@ fn a_view_handle_is_an_arrow_or_a_ring_on_a_number_field() {
     assert!(refused(json!({"type":"number","x-solidcraft-handle":{"kind":"slider"}})));
     assert!(refused(json!({"type":"number","x-solidcraft-handle":"arrow"})));
     assert!(refused(json!({"type":"number","x-solidcraft-handle":{"kind":"arrow","axis":[0,0,1]}})), "where it sits comes from the preview");
+    // A list item's fields are checked alike.
+    let list = |item: Value| json!({"type":"array","items":{"type":"object","properties":{"distance": item}}});
+    assert!(with(list(json!({"type":"number","x-solidcraft-handle":{"kind":"arrow"}}))).is_ok());
+    assert!(refused(list(json!({"type":"string","x-solidcraft-handle":{"kind":"arrow"}}))), "inside a list's items too");
+    assert!(refused(list(json!({"type":"number","x-solidcraft-handle":{"kind":"slider"}}))));
 }
 
 #[test]
