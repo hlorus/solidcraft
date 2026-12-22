@@ -90,6 +90,10 @@ jobs:
           base="$(awk '/^\[/ { p = ($0 == "[workspace.package]"); next } p && $1 == "version" { gsub(/[" ]/, "", $3); print $3; exit }' Cargo.toml)"
           echo "SOLIDCRAFT_VERSION=${base%%-*}-test+fork.${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
       - name: Build and package (AppImage)
+        # No link-time optimisation: it was most of a build (about 50 min linking the app after
+        # any change), and a fork build is for trying changes, not for speed at run time.
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
         run: |
           # Without .git the io and ui-egui build scripts stamp no commit, so a new commit alone
           # doesn't rebuild them and every crate built on them (io hashes the model's sources from
