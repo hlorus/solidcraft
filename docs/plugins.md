@@ -2161,7 +2161,10 @@ The field holds a rule's name, or nothing (or `""`) for the active rule. The run
 `{"name": "Loose", "values": {"clearance": 0.05, "style": "chamfered", "chamfer": 0.1}}`, numbers
 worked out as other number fields are (mm, degrees). A feature the entry made runs again when the
 rule it picks resolves to other values: the rule is edited, a parameter it reads changes, or (for
-the active rule) another rule becomes active.
+the active rule) another rule becomes active. A feature another feature's run made is remade by
+that outermost feature, once. A remade run's features and components keep the ids the last run's
+had, so ids the plugin kept with `storage.set` still name them. A run that fails keeps the last
+output, and the edit's reply names it in `param_warnings`.
 
 `plugin.rules {plugin, type?}` lists the rules with their expressions and values and the active
 one; `plugin.manage_rule {plugin, type, name, values?, from?, rename?, delete?, active?}` adds,

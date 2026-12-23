@@ -661,7 +661,7 @@ pub(super) fn new_component(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
         Some(v) => Some(v.as_bool().ok_or_else(|| bad(cmd, "grounded must be true or false"))?),
     };
-    let id = s.doc_mut().add_component(str_(p, "name"), parent)?;
+    let id = super::plugin_feature::add_component(s, str_(p, "name"), parent)?;
     if let Some(grounded) = grounded
         && let Some(o) = s.doc_mut().occurrences.iter_mut().find(|o| o.component == id)
     {

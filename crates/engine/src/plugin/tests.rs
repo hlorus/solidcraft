@@ -1583,12 +1583,37 @@ mod native {
         assert_eq!(s.doc.next_id, counter);
         // without the plugin, the output stays and the feature says why
         std::fs::remove_dir_all(&installed).unwrap();
-        s.execute("parameters.change", &json!({"name":"W","expression":"14 mm"})).unwrap();
+        let reply = s.execute("parameters.change", &json!({"name":"W","expression":"14 mm"})).unwrap();
+        let warned = reply["param_warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|w| w.contains("`Gear`") && w.contains("not installed"));
+        assert!(warned, "the edit's reply names the feature that could not run again: {reply}");
         assert_eq!(output(&s), first, "the last output stays");
         assert_eq!(s.doc.features.len(), 2);
         let error = s.doc.plugin_run(id).unwrap().error.clone().unwrap_or_default();
         assert!(error.contains("not installed"), "{error}");
         std::fs::remove_dir_all(&fixture.0).unwrap();
+    }
+
+    /// A feature a plugin made, made again, makes its components with the ids its last run's had,
+    /// and their placements too, so what the plugin kept about them (`storage.set`) still names
+    /// them; once that is done, a component takes a new id again.
+    #[test]
+    fn a_component_made_again_by_a_plugin_feature_keeps_its_ids() {
+        let mut s = Session::default();
+        let made = s.execute("component.create", &json!({"name":"Mobile","grounded":false})).unwrap();
+        let (component, occurrence) = (made["component"].as_u64().unwrap(), made["occurrence"].as_u64().unwrap());
+        s.execute("component.activate", &json!({"component":"root"})).unwrap();
+        s.doc_mut().remove_component_trees(&BTreeSet::from([component])).unwrap();
+        s.remade_components = vec![(component, occurrence)];
+        let again = s.execute("component.create", &json!({"name":"Mobile","grounded":false})).unwrap();
+        assert_eq!((again["component"].as_u64(), again["occurrence"].as_u64()), (Some(component), Some(occurrence)), "{again}");
+        assert!(s.remade_components.is_empty());
+        let next = s.execute("component.create", &json!({"name":"Other"})).unwrap();
+        assert!(next["component"].as_u64().unwrap() > occurrence, "{next}");
     }
 
     /// Plugin rules: a plugin's rule type lists its default rule until the design has rules; rules

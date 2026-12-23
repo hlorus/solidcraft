@@ -7,8 +7,9 @@
 //! feature a plugin made whose input names a parameter that edit changed, in the same undo step:
 //! it removes the features, joints and components the last run made, runs the entry with the
 //! timeline marker just after the row, and keeps what the run made in their place, with the ids
-//! the last run's features had when they are as many of the same kinds. A run that fails leaves
-//! the output as it was and keeps the reason on the row.
+//! the last run's features had when they are as many of the same kinds, and its components the
+//! ids the last run's components had. A run that fails leaves the output as it was and keeps the
+//! reason on the row; the edit's reply names it.
 //!
 //! Prototype: the rebuild itself never runs plugin code; only edits do.
 
@@ -142,6 +143,7 @@ pub(crate) fn keep_ids(doc: &mut Document, previous: &Previous, features: Vec<u6
 /// the error is returned.
 fn remake(s: &mut Session, id: u64, run: PluginRun) -> Result<Value> {
     let saved = s.doc.clone();
+    let kept = kept_components(&s.doc, &run);
     // the new output goes where the old one was, whatever component is active now, authored in
     // its first placement (as making the component did): what it reads in the design, a face it
     // is made on, is placed the same way
@@ -152,6 +154,7 @@ fn remake(s: &mut Session, id: u64, run: PluginRun) -> Result<Value> {
     }
     let attempt = (|| {
         let (slot, previous) = clear(s, id)?;
+        s.remade_components = kept;
         // the entry reads the design without its old output: no body of it is left to take a name
         s.evaluate_in_place();
         let (ran, before) = run_at(s, &run, Some(slot))?;
@@ -163,6 +166,7 @@ fn remake(s: &mut Session, id: u64, run: PluginRun) -> Result<Value> {
         follow_suppression(s);
         Ok(ran.result.result)
     })();
+    s.remade_components.clear();
     (s.active_component, s.active_occurrence_path) = active;
     if attempt.is_err() {
         s.doc = saved;
@@ -176,6 +180,31 @@ fn home(doc: &Document, run: &PluginRun) -> Option<u64> {
     let component = doc.features.iter().find(|f| run.features.contains(&f.id))?.component;
     let exists = component == 0 || doc.components.iter().any(|c| c.id == component);
     (exists && !run.components.contains(&component)).then_some(component)
+}
+
+/// The components `run` made, each with its first placement, in the order they were made.
+fn kept_components(doc: &Document, run: &PluginRun) -> Vec<(u64, u64)> {
+    let mut kept: Vec<(u64, u64)> = run.components.iter().filter_map(|c| doc.occurrence_of(*c).map(|o| (*c, o.id))).collect();
+    kept.sort_unstable();
+    kept
+}
+
+/// Add a component placed once in `parent`, as `component.create` does. While a feature a plugin
+/// made is made again, the component takes the id the next one its last run made had, and its
+/// placement that one's, when they are free: what the plugin kept about its output
+/// (`storage.set`) names them still, as it names the features, which keep their ids too.
+pub(crate) fn add_component(s: &mut Session, name: Option<&str>, parent: u64) -> Result<u64> {
+    let reuse = (!s.remade_components.is_empty())
+        .then(|| s.remade_components.remove(0))
+        .filter(|(c, o)| *o == c + 1 && !s.doc.components.iter().any(|x| x.id == *c) && !s.doc.occurrences.iter().any(|x| x.id == *c || x.id == *o));
+    let Some((component, _)) = reuse else { return Ok(s.doc_mut().add_component(name, parent)?) };
+    // a removed item's id is free: the counter hands it out once more, then goes on where it was
+    let next = s.doc.next_id;
+    s.doc_mut().next_id = component;
+    let made = s.doc_mut().add_component(name, parent);
+    let doc = s.doc_mut();
+    doc.next_id = next.max(doc.next_id);
+    Ok(made?)
 }
 
 /// The features a plugin's run made are suppressed with its row, and not without it.
@@ -199,11 +228,12 @@ fn follow_suppression(s: &mut Session) {
 /// timeline order (a later one sees what an earlier one changed). A feature another one's run made
 /// (a nested `plugin.feature`) is that run's to remake: when it needs to run again, the outermost
 /// feature that made it runs instead, once, and what it remakes doesn't run again on its own. A
-/// failed run keeps the feature's output and records why.
-pub(crate) fn rerun_changed(s: &mut Session, before: &Document) -> Result<()> {
+/// failed run keeps the feature's output and records why; returns what failed, with why.
+pub(crate) fn rerun_changed(s: &mut Session, before: &Document) -> Result<Vec<String>> {
     follow_suppression(s);
     let rows: Vec<u64> = s.doc.plugin_features().filter(|f| !f.suppressed).map(|f| f.id).collect();
     let mut done: BTreeSet<u64> = BTreeSet::new();
+    let mut failed = Vec::new();
     for id in rows {
         if done.contains(&id) {
             continue;
@@ -221,14 +251,16 @@ pub(crate) fn rerun_changed(s: &mut Session, before: &Document) -> Result<()> {
             continue;
         }
         let Some(run) = s.doc.plugin_run(top).cloned() else { continue };
-        if let Err(e) = remake(s, top, run)
-            && let Some(r) = s.doc_mut().plugin_run_mut(top)
-        {
-            r.error = Some(e.to_string());
+        if let Err(e) = remake(s, top, run) {
+            let name = s.doc.feature(top).map(|f| f.name.clone()).unwrap_or_default();
+            failed.push(format!("`{name}` could not run again and keeps its last output: {e}"));
+            if let Some(r) = s.doc_mut().plugin_run_mut(top) {
+                r.error = Some(e.to_string());
+            }
         }
         done.extend(nested(&s.doc, top));
     }
-    Ok(())
+    Ok(failed)
 }
 
 /// The outermost feature a plugin made whose run made `id` (through nested runs), else `id`.
