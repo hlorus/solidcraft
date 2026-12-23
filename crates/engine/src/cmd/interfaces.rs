@@ -33,7 +33,7 @@ pub static COMMANDS: &[CommandSpec] = &[
          in the component's coordinates | origin?: a joint origin's name, on the component's part (its frame); imprints: \
          [{name, kind?: hole|seat|sink|keepout (default hole), start?: length along the axis from the point where it \
          starts (default 0), end?: length along the axis where it ends (then it cuts exactly from start to end, \
-         no depth), against?: bool (goes against the axis), open?: bool (a sink with an end: cut on without end out of \
+         no depth; a sink also into a target its axis misses but its side reaches), against?: bool (goes against the axis), open?: bool (a sink with an end: cut on without end out of \
          each target it overlaps, by that target's nearer face along the axis), flip?: bool (an open sink: by the \
          farther face instead), hole: solid.hole's parameters without position, \
          direction and targets: diameter | thread | clearance (fit?), head?, type?, cb_diameter?, cb_depth?, \
@@ -522,6 +522,31 @@ fn restart(s: &Session, target: &str, hole: &mut Value) -> bool {
     true
 }
 
+/// Whether a room, `radius` about the axis from `start` along `dir` (a unit vector) for `length`,
+/// reaches into `target` beside its axis: lines along the axis on rings across the room are cast
+/// as the axis is; one that starts in the target, or goes into it before the room's end, does.
+/// Rings close to the rim find a target the room reaches into by a sliver.
+fn reaches(s: &Session, doc: &Document, target: &str, start: Vec3, dir: Vec3, length: f64, radius: f64) -> bool {
+    const RINGS: [f64; 7] = [0.25, 0.5, 0.75, 0.9, 0.96, 0.99, 0.999];
+    const AROUND: usize = 96;
+    if radius <= 0.0 {
+        return false;
+    }
+    // two directions across the axis
+    let cross = |a: Vec3, b: Vec3| Vec3::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+    let other = if dir.x.abs() < 0.9 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+    let u = cross(dir, other);
+    let u = u * (1.0 / u.dot(u).sqrt());
+    let v = cross(dir, u);
+    RINGS.iter().any(|ring| {
+        (0..AROUND).any(|k| {
+            let angle = std::f64::consts::TAU * k as f64 / AROUND as f64;
+            let o = start + (u * angle.cos() + v * angle.sin()) * (radius * ring);
+            inside(s, doc, target, o) || entry(s, doc, target, o, dir).is_ok_and(|p| p.dist(o) <= length + 1e-9)
+        })
+    })
+}
+
 /// Whether `p` (in the design's frame) is inside `target`'s material, not on its faces.
 fn inside(s: &Session, doc: &Document, target: &str, p: Vec3) -> bool {
     let st = s.model.state();
@@ -559,6 +584,12 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
                 None => from + dir * THROUGH_RUN_IN,
             };
             let imprint = spec["imprint"].as_str().unwrap_or("");
+            // A room (a sink from its start to its end) whose axis misses its target can still
+            // reach into it with its side: there it cuts its exact span ([`reaches`]).
+            let room = spec["sink"].as_bool() == Some(true);
+            let radius =
+                ["diameter", "cb_diameter", "cs_diameter"].iter().filter_map(|k| length(&doc, hole.get(*k), k).ok()).fold(0.0, f64::max) / 2.0;
+            let reached = |s: &Session| room && reaches(s, &doc, target, start, dir, span.unwrap_or(0.0), radius);
             // An open sink: where it overlaps the target, drilled through it from its far end the way
             // out of the target that is nearer (or, flipped, farther): the span and all beyond it.
             if spec["open"].as_bool() == Some(true) {
@@ -566,6 +597,9 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
                 let end = start + dir * length;
                 let meets = inside(s, &doc, target, start) || entry(s, &doc, target, start, dir).is_ok_and(|p| p.dist(start) <= length + 1e-9);
                 if !meets {
+                    if reached(s) {
+                        holes.push((imprint.to_owned(), target.to_owned(), hole, false));
+                    }
                     continue;
                 }
                 let (back, ahead) = (leave(s, &doc, target, start, -dir), leave(s, &doc, target, end, dir));
@@ -594,7 +628,7 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
                         h.insert("depth".into(), json!(format!("{OPEN_DEPTH} mm")));
                     }
                 }
-                holes.push((imprint.to_owned(), target.to_owned(), hole));
+                holes.push((imprint.to_owned(), target.to_owned(), hole, true));
                 continue;
             }
             // A sink from its start to its end (a part's room) is cut where it meets a target, and
@@ -602,12 +636,16 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
             // spans, the other with others. Any other imprint must meet each of its targets.
             // One from its start to its end that starts inside its target meets it there (its ray
             // would only find the face it leaves by).
-            let room = spec["sink"].as_bool() == Some(true);
             let starts_in = span.is_some() && inside(s, &doc, target, start);
             let p = match entry(s, &doc, target, start, dir) {
                 Ok(p) => p,
                 Err(_) if starts_in => start,
-                Err(_) if room => continue,
+                Err(_) if room => {
+                    if reached(s) {
+                        holes.push((imprint.to_owned(), target.to_owned(), hole, false));
+                    }
+                    continue;
+                }
                 Err(why) => return Err(bad("interface.place", format!("imprint `{imprint}`: {why}"))),
             };
             // One from its start to its end meets its target before its end.
@@ -616,6 +654,9 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
                 && p.dist(start) > length + 1e-9
             {
                 if room {
+                    if reached(s) {
+                        holes.push((imprint.to_owned(), target.to_owned(), hole, false));
+                    }
                     continue;
                 }
                 return Err(bad("interface.place", format!("imprint `{imprint}`: `{target}` is not between its start and its end")));
@@ -631,14 +672,16 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
                 hole["position"] = json!([tidy(start.x), tidy(start.y), tidy(start.z)]);
                 hole["depth"] = json!(format!("{} mm", tidy(length)));
             }
-            holes.push((spec["imprint"].as_str().unwrap_or("hole").to_owned(), target.to_owned(), hole));
+            holes.push((spec["imprint"].as_str().unwrap_or("hole").to_owned(), target.to_owned(), hole, true));
         }
-        for (imprint, target, mut hole) in holes {
+        // (the last: whether where it starts is checked again: not for a room's span cut beside its
+        // axis, which starts off its target)
+        for (imprint, target, mut hole, check) in holes {
             // Where it starts was found on the targets before any hole: one drilled from a point
             // in the material that an earlier hole of the row has opened to a face (a wheel's
             // room under its arbor's) starts on that face instead, as much shorter, and one that
             // has nothing left to cut is left out.
-            if !restart(s, &target, &mut hole) {
+            if check && !restart(s, &target, &mut hole) {
                 continue;
             }
             let base = format!("{interface} {imprint}");
