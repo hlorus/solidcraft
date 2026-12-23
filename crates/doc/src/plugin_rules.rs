@@ -93,6 +93,12 @@ impl Document {
 
     /// The parameters the active rules' numbers are, in the order the design keeps them.
     pub fn rule_param_defs(&self) -> Vec<ParamDef> {
+        self.rule_params().into_iter().map(|(def, ..)| def).collect()
+    }
+
+    /// The parameters the active rules' numbers are, each with what it comes from:
+    /// (parameter, plugin, rule type, rule, field).
+    pub fn rule_params(&self) -> Vec<(ParamDef, &str, &str, &str, &str)> {
         let mut out = Vec::new();
         for (plugin, kinds) in &self.plugin_rules {
             for (kind, set) in kinds {
@@ -103,7 +109,8 @@ impl Document {
                         Some(Value::Number(n)) => n.to_string(),
                         _ => continue,
                     };
-                    out.push(ParamDef { name: param_name(plugin, kind, field), expr, unit: unit.clone() });
+                    let def = ParamDef { name: param_name(plugin, kind, field), expr, unit: unit.clone() };
+                    out.push((def, plugin.as_str(), kind.as_str(), rule.name.as_str(), field.as_str()));
                 }
             }
         }

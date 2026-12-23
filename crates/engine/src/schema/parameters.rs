@@ -668,8 +668,9 @@ pub struct ParamListKeys {
     #[serde(default, deserialize_with = "list_favorites")]
     pub favorites: Option<bool>,
     /// Which parameters, ignoring case: `all`, `user`, `sketch` (dimensions), `driven` (read-only
-    /// driven sketch dimensions), `feature` (inputs), `model` (every one but the user's) or
-    /// `favorites`. Anything else lists all. Default: all.
+    /// driven sketch dimensions), `feature` (inputs), `rule` (the active plugin rules' read-only
+    /// numbers), `model` (every one but the user's) or `favorites`. Anything else lists all.
+    /// Default: all.
     #[serde(default, deserialize_with = "list_filter")]
     pub filter: Option<String>,
 }

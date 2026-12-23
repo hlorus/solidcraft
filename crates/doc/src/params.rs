@@ -142,9 +142,11 @@ pub struct ParamRow {
     pub display_value: Option<f64>,
     pub error: Option<String>,
     pub comment: String,
-    /// "user", "sketch" (a dimension), "driven" (a read-only driven dimension) or "feature".
+    /// "user", "sketch" (a dimension), "driven" (a read-only driven dimension), "feature" or
+    /// "rule" (a read-only number of an active plugin rule).
     pub source: &'static str,
-    /// For feature inputs and driven dimensions: the owning feature or sketch name.
+    /// For feature inputs and driven dimensions: the owning feature or sketch name; for a rule's
+    /// number, the rule (`Loose (bearings seats.clearance)`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feature: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -178,6 +180,14 @@ impl Document {
                     v.push((name.clone(), e, k));
                 }
             }
+        }
+        for p in self.rule_param_defs() {
+            let kind = match p.unit.as_str() {
+                "mm" => Kind::Length,
+                "deg" => Kind::Angle,
+                _ => Kind::Unitless,
+            };
+            v.push((p.name, p.expr, kind));
         }
         v
     }
@@ -851,6 +861,27 @@ impl Document {
                 favorite: self.favorites.contains(&d.name),
                 uses: Vec::new(),
                 used_by: used_by(&d.name),
+                text: None,
+                read_only: true,
+            });
+        }
+        // The active plugin rules' numbers: read-only, they change with their rule.
+        for (p, plugin, kind, rule, field) in self.rule_params() {
+            let unit = if p.unit == "mm" { expr::length_unit_or_mm(&self.units).to_string() } else { p.unit.clone() };
+            rows.push(ParamRow {
+                name: p.name.clone(),
+                expression: p.expr.clone(),
+                unit: unit.clone(),
+                value: unified(&p.name),
+                display_value: vals.get(&p.name).map(|v| expr::round_reported(expr::value_in_unit(*v, &unit))),
+                error: errs.get(&p.name).cloned(),
+                comment: self.param_comments.get(&p.name).cloned().unwrap_or_default(),
+                source: "rule",
+                feature: Some(format!("{rule} ({plugin} {kind}.{field})")),
+                input: Some("Plugin Rule"),
+                favorite: self.favorites.contains(&p.name),
+                uses: refs.get(&p.name).cloned().unwrap_or_default(),
+                used_by: used_by(&p.name),
                 text: None,
                 read_only: true,
             });

@@ -1637,6 +1637,15 @@ mod native {
         assert_eq!(listed["rules"][1]["values"]["clearance"], 0.005);
         let parameter = |s: &Session| s.doc.param_values().0.get("sample_seats_clearance").map(|v| v.v);
         assert!(parameter(&s).is_some_and(|v| (v - 0.04).abs() < 1e-9), "the active rule's number is a parameter");
+        let listed = s.execute("parameters.list", &json!({"filter": "rule"})).unwrap();
+        let row = &listed["parameters"][0];
+        assert_eq!(
+            (row["name"].as_str(), row["source"].as_str(), row["read_only"].as_bool()),
+            (Some("sample_seats_clearance"), Some("rule"), Some(true)),
+            "{listed}"
+        );
+        assert_eq!(row["expression"], "gap * 4");
+        assert!(row["feature"].as_str().is_some_and(|f| f.starts_with("Loose")), "{row}");
         for refused in [json!({"depth": 1}), json!({"style": "knurled"}), json!({"clearance": "-1 mm"})] {
             assert!(manage(&mut s, json!({"name": "Loose", "values": refused})).is_err(), "{refused}");
         }

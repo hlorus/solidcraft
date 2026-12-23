@@ -549,6 +549,10 @@ pub fn command_group(id: &str) -> Option<&'static str> {
     if id == "plugin.feature" {
         return None;
     }
+    // Reading its own rules is like reading its own storage: `run_command` refuses another plugin's.
+    if id == "plugin.rules" {
+        return None;
+    }
     // Closing a design blanks the host session and drops its path, like `doc.new`.
     if id == "document.close" {
         return Some("doc");
@@ -1374,6 +1378,13 @@ impl PluginHost for SolidCraftHost {
                 || params.get("replace").is_some_and(|r| !r.is_null()))
         {
             return Err(HostError::PermissionDenied { permission: format!("command {name}: only new features of the plugin's own entries") });
+        }
+        // A plugin reads its own rules, no other plugin's.
+        if name == "plugin.rules"
+            && (self.session.plugin_state.running.is_none()
+                || params.get("plugin").and_then(Value::as_str) != self.session.plugin_state.running.as_deref())
+        {
+            return Err(HostError::PermissionDenied { permission: format!("command {name}: only the plugin's own rules") });
         }
         let group = command_group(name);
         if let Some(group) = group
