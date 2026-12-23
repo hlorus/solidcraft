@@ -204,6 +204,33 @@ pub(super) fn describe_field(
             );
             *text != before
         }
+        // A rule picker: the active rule, or one of the design's rules of its type by name. Empty
+        // sends nothing, and the run gets the active rule. A name the design no longer has stays
+        // shown until another is chosen.
+        (Kind::Text { .. }, Input::Text(text)) if field.rule.is_some() => {
+            let set = field.rule.as_deref().and_then(|kind| app.session.doc.rule_set(&plugin.id, kind));
+            let active = tr!(app, "ui.plugin_rule_active");
+            let active = match set.and_then(|set| set.active_name()) {
+                Some(name) => format!("{active} ({name})"),
+                None => active.to_string(),
+            };
+            let mut options: Vec<(String, String)> = vec![(String::new(), active)];
+            options.extend(set.into_iter().flat_map(|set| set.rules.iter()).map(|r| (r.name.clone(), r.name.clone())));
+            if !options.iter().any(|(value, _)| value == text) {
+                options.push((text.clone(), text.clone()));
+            }
+            let labels: Vec<&str> = options.iter().map(|(_, title)| title.as_str()).collect();
+            let original = options.iter().position(|(value, _)| value == text).unwrap_or(0);
+            let mut index = original;
+            show(host, &target, field, Row::choice(&id, &label, &mut index, &labels));
+            match options.get(index) {
+                Some((value, _)) if index != original => {
+                    *text = value.clone();
+                    true
+                }
+                _ => false,
+            }
+        }
         // A listed string: a dropdown of the titles the hook's reply gives, sending the value of
         // the one chosen. A value the list doesn't offer stays shown, as the first entry, until
         // another is chosen.

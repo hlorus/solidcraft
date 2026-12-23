@@ -195,6 +195,9 @@ pub(crate) struct Field {
     /// A length field's design units per millimetre, as the dialog last drew it: a length typed
     /// into it while it has no number reads bare numbers in them.
     pub(crate) length_scale: Option<f64>,
+    /// A rule picker's rule type (`x-solidcraft-rule`): a dropdown of the active rule and the
+    /// design's rules of that type; the value is a rule's name, empty for the active one.
+    pub(crate) rule: Option<String>,
 }
 
 /// How a field sits in the dialog, from the layout annotations of `craft_plugin::layout`.
@@ -461,6 +464,7 @@ const ANNOTATIONS: &[&str] = &[
     craft_plugin::layout::UNIT_FROM,
     craft_plugin::layout::HELP,
     craft_plugin::layout::HANDLE,
+    craft_plugin::rules::RULE,
 ];
 
 fn field(key: &str, property: &Value, required: bool) -> Option<(Field, Input)> {
@@ -620,6 +624,7 @@ fn field(key: &str, property: &Value, required: bool) -> Option<(Field, Input)> 
             hook_baseline: None,
             layout: Layout::default(),
             length_scale: None,
+            rule: p.get(craft_plugin::rules::RULE).and_then(Value::as_str).map(str::to_owned),
         },
         input,
     ))
@@ -841,6 +846,7 @@ fn selection_field(key: &str, p: &Map<String, Value>, required: bool) -> Option<
             hook_baseline: None,
             layout: Layout::default(),
             length_scale: None,
+            rule: None,
         },
         Input::Selection(Vec::new()),
     ))
