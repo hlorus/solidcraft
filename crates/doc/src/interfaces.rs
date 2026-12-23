@@ -64,6 +64,28 @@ pub enum ImprintKind {
     Sink,
     /// Room no other part may take: checked, never cut.
     Keepout,
+    /// A recess of any section turned about the axis: a chamfer, a cone, a cove ([`Imprint::section`]).
+    Turned,
+}
+
+/// Which face of each target an imprint starts on ([`Imprint::at_face`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaceSide {
+    /// Where the axis first goes into the target.
+    Near,
+    /// Where the axis last comes out of it.
+    Far,
+}
+
+/// A round segment of a turned imprint's section: between two neighbouring points of it, through
+/// a third.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TurnedArc {
+    /// `[r, w]`, as the section's points are.
+    pub through: [serde_json::Value; 2],
+    /// The indices of the section's points it joins: `[i, i + 1]`.
+    pub between: [usize; 2],
 }
 
 /// What an interface asks of a part it is placed against.
@@ -95,10 +117,25 @@ pub struct Imprint {
     /// An open sink leaves each target by its farther face along the axis instead.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flip: bool,
+    /// Its entry (where it starts) is where its axis crosses each target's nearer or farther face
+    /// along the axis (against it with `against`), wherever that target is: `start` and `end` then
+    /// measure from that face, positive into the target. A chamfer on a plate's face round a bush
+    /// pressed into it, wherever the plate's face is. A target its axis crosses no face of is left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_face: Option<FaceSide>,
+    /// A turned imprint's section, from its entry: `[r, w]` pairs, a radius from the axis and a
+    /// depth along it into the target (each a number, mm, or a length expression). It is closed
+    /// along the axis and turned about it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub section: Vec<[serde_json::Value; 2]>,
+    /// The round segments of a turned imprint's section; the others are straight.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arcs: Vec<TurnedArc>,
     /// `solid.hole`'s parameters for it, without its position, direction and targets: `diameter`
     /// or `thread` or `clearance` (with `fit`), `head`, `type`, `cb_diameter`, `cb_depth`,
     /// `cs_diameter`, `cs_angle`, `depth` (none: through), …; strings in it may be expressions of
     /// the design's parameters. A keep-out's `diameter` and `depth` are its room.
+    /// A turned imprint has none: its section is its size.
     #[serde(default)]
     pub hole: serde_json::Map<String, serde_json::Value>,
 }

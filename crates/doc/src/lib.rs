@@ -98,7 +98,7 @@ pub mod plugin_feature;
 pub mod plugin_rules;
 pub use plugin_feature::PluginRun;
 pub mod interfaces;
-pub use interfaces::{Imprint, ImprintKind, ImprintRun, Interface};
+pub use interfaces::{FaceSide, Imprint, ImprintKind, ImprintRun, Interface, TurnedArc};
 pub mod persistent_name;
 pub mod physical_material;
 mod piece_names;

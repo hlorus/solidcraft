@@ -2023,6 +2023,47 @@ values always take precedence. Automated imports therefore do not depend on earl
   may ask for at most 1 MiB). Build it for `wasm32-unknown-unknown` and wrap it with
   `wasm-tools component new`: the host links no WASI, so a component that imports any is refused.
 
+## Part interfaces (fork prototype)
+
+A plugin that makes parts can say where each part meets the parts around it and what they must
+have there, and place it against them: `interface.define` keeps an interface on a component (a
+frame: a point and an axis, or a joint origin, and its imprints), and `interface.place` cuts each
+imprint into the target bodies named for it, keeping a timeline row that makes the cuts again when
+the part moves or a value they were made from changes. `interface.check` lists the bodies that take
+a keep-out's room, and notes what a placement could not cut. Each command's own help gives every
+field; the ones below place a cut relative to the target rather than to the part.
+
+**On a target's face.** An imprint's `start` and `end` are lengths along the axis from the frame's
+point, so a part's interface doesn't know where a plate it is pressed into has its faces. With
+`at_face: "near"` (or `"far"`), the imprint's entry is where its axis crosses each target's nearer
+(or farther) face along the axis (against it with `against`), found for each target wherever it
+is: `start` and `end` then measure from that face, positive into the target. A seat on the near
+face with `type: "countersink"`, `cs_diameter` and `cs_angle` puts a chamfer on the plate's face
+round a bush pressed into it, and it moves with the face when the plate is made thicker. The face
+is found on the target without the row's own cuts. Give such a seat a `depth` when another imprint
+of the row bores along the same axis, so each face is still there for the next; one on each face
+of a plate then works too.
+
+**Turned.** `kind: "turned"` cuts a recess of any section turned about the axis: chamfers, cones,
+coves, steps. `section: [[r, w], …]` lists its outline from the entry, `r` a radius from the axis
+and `w` a depth along it into the target (numbers in mm, or length expressions); its first radius
+is above zero. `arcs: [{through: [r, w], between: [i, i + 1]}]` makes the segment between two
+neighbouring points round, through a third; the others are straight. The outline is closed along
+the axis, turned a full turn about it and cut out of each target: it takes no `hole` and no `end`.
+A section that starts on the entry runs on a little above it, so it leaves no skin on the face.
+With `at_face` the entry is on the face; otherwise it is `start` along the axis.
+
+```json
+{"name": "Cove", "kind": "turned", "at_face": "near",
+ "section": [[2, 0], [1, 1]], "arcs": [{"through": [1.2929, 0.2929], "between": [0, 1]}]}
+```
+
+**A target the axis misses.** An imprint on a face cuts nothing in a target whose faces its axis
+doesn't cross, and the placement still goes ahead: its reply and `interface.check` give a note for
+that target, and the row makes the cut once the target comes onto the axis. A placement that cut
+nothing at all is kept for the same reason. `interface.check` also notes a row whose cuts could not
+be made again, with why.
+
 ## Exporters
 
 An exporter writes the open design as a file of another format. It is an export slot in the sense

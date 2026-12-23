@@ -457,3 +457,127 @@ fn a_keep_out_names_the_bodies_that_take_its_room_until_a_sink_makes_it() {
     run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Pivot", "targets": {"Sink": ["Plate"]}}));
     assert_eq!(run(&mut s, "interface.check", json!({}))["clashes"], json!([]));
 }
+
+/// A plate `T` thick (2 mm) from z = 0 up, and a part "Bush" pressed into it with an interface
+/// "Press" at z = 1 whose axis points down into the plate: a 2 mm bore through it from well
+/// above, and `imprints` more. → the bush's occurrence.
+fn plate_and_bush(s: &mut Session, imprints: Value) -> u64 {
+    run(s, "parameters.add", json!({"name": "T", "expression": "2 mm"}));
+    run(s, "solid.box", json!({"length": 20, "width": 20, "height": "T", "corner": [-10, -10, 0], "body_name": "Plate"}));
+    let bush = run(s, "component.create", json!({"name": "Bush"}));
+    run(s, "solid.box", json!({"length": 2, "width": 2, "height": 1, "corner": [-1, -1, 8]}));
+    run(s, "component.activate", json!({"component": "root"}));
+    let mut all = vec![json!({"name": "Bore", "start": "-5 mm", "hole": {"diameter": "2 mm", "type": "simple"}})];
+    all.extend(imprints.as_array().unwrap().iter().cloned());
+    run(s, "interface.define", json!({"name": "Press", "component": "Bush", "at": [0, 0, 1], "axis": [0, 0, -1], "imprints": all}));
+    bush["occurrence"].as_u64().unwrap()
+}
+
+/// A 90° countersink 3 mm wide round the 2 mm bore on a face of each target, its hole 0.6 mm deep
+/// (past its cone, and short of the other face).
+fn chamfer(name: &str, side: &str) -> Value {
+    json!({"name": name, "kind": "seat", "at_face": side,
+           "hole": {"diameter": "2 mm", "type": "countersink", "cs_diameter": "3 mm", "cs_angle": "90 deg", "depth": "0.6 mm"}})
+}
+
+/// The plate `t` thick less its bore and `chamfers` such chamfers: each a cone from 1.5 to 1 mm in
+/// radius over 0.5 mm, less the bore in it.
+fn bored(t: f64, chamfers: f64) -> f64 {
+    let pi = std::f64::consts::PI;
+    400.0 * t - pi * t - chamfers * pi * (0.5 / 3.0 * (2.25 + 1.5 + 1.0) - 0.5)
+}
+
+/// What the (first) row made the imprint `name` with.
+fn made(s: &Session, name: &str) -> Value {
+    row(s).made_from.as_array().unwrap().iter().find(|spec| spec["imprint"] == name).cloned().unwrap_or_else(|| panic!("no `{name}`"))
+}
+
+fn at(v: &Value, want: [f64; 3]) {
+    let got: Vec<f64> = serde_json::from_value(v.clone()).unwrap();
+    for (g, w) in got.iter().zip(want) {
+        assert!((g - w).abs() < 1e-6, "{v} != {want:?}");
+    }
+}
+
+#[test]
+fn a_chamfer_on_the_targets_face_follows_that_face_when_the_plate_is_made_thicker() {
+    let mut s = Session::default();
+    plate_and_bush(&mut s, json!([chamfer("Chamfer", "near")]));
+    run(&mut s, "interface.place", json!({"part": "Bush", "interface": "Press", "targets": ["Plate"]}));
+    near(volume(&s, "Plate"), bored(2.0, 1.0));
+    // drilled from just above the plate's top, which it then starts on
+    at(&made(&s, "Chamfer")["hole"]["position"], [0.0, 0.0, 2.01]);
+    let before = row(&s).features;
+    run(&mut s, "parameters.change", json!({"name": "T", "expression": "3 mm"}));
+    at(&made(&s, "Chamfer")["hole"]["position"], [0.0, 0.0, 3.01]);
+    near(volume(&s, "Plate"), bored(3.0, 1.0));
+    assert_eq!(row(&s).features, before, "the same holes, made again");
+    assert_eq!(row(&s).error, None);
+}
+
+#[test]
+fn an_imprint_on_the_far_face_starts_where_the_axis_leaves_its_target() {
+    let mut s = Session::default();
+    plate_and_bush(&mut s, json!([chamfer("Top", "near"), chamfer("Bottom", "far")]));
+    run(&mut s, "interface.place", json!({"part": "Bush", "interface": "Press", "targets": ["Plate"]}));
+    near(volume(&s, "Plate"), bored(2.0, 2.0));
+    at(&made(&s, "Top")["hole"]["position"], [0.0, 0.0, 2.01]);
+    at(&made(&s, "Top")["hole"]["direction"], [0.0, 0.0, -1.0]);
+    // from the plate's underside, up into it
+    at(&made(&s, "Bottom")["hole"]["position"], [0.0, 0.0, -0.01]);
+    at(&made(&s, "Bottom")["hole"]["direction"], [0.0, 0.0, 1.0]);
+    run(&mut s, "parameters.change", json!({"name": "T", "expression": "3 mm"}));
+    at(&made(&s, "Top")["hole"]["position"], [0.0, 0.0, 3.01]);
+    at(&made(&s, "Bottom")["hole"]["position"], [0.0, 0.0, -0.01]);
+    near(volume(&s, "Plate"), bored(3.0, 2.0));
+}
+
+#[test]
+fn a_turned_cove_is_cut_round_the_axis_on_its_targets_face() {
+    let mut s = Session::default();
+    // A quarter round from 2 mm wide at the face to 1 mm 1 mm down, about a centre at r 2, w 1.
+    let through = [2.0 - std::f64::consts::FRAC_1_SQRT_2, 1.0 - std::f64::consts::FRAC_1_SQRT_2];
+    let cove = json!({"name": "Cove", "kind": "turned", "at_face": "near", "section": [[2, 0], ["1 mm", "1 mm"]],
+                      "arcs": [{"through": through, "between": [0, 1]}]});
+    plate_and_bush(&mut s, json!([cove]));
+    run(&mut s, "interface.place", json!({"part": "Bush", "interface": "Press", "targets": ["Plate"]}));
+    // The cove turned: π ∫ (2 − √(1 − x²))² dx over 1 mm, π (5 − π − 1/3); the bore takes π of it.
+    let pi = std::f64::consts::PI;
+    let cove = |t: f64| 400.0 * t - pi * t - pi * (11.0 / 3.0 - pi);
+    near(volume(&s, "Plate"), cove(2.0));
+    assert_eq!(row(&s).features.len(), 3, "the bore, the section's sketch and its turn");
+    run(&mut s, "parameters.change", json!({"name": "T", "expression": "3 mm"}));
+    near(volume(&s, "Plate"), cove(3.0));
+    at(&made(&s, "Cove")["entry"], [0.0, 0.0, 3.0]);
+    // a turned imprint's size is its section, and only it has one
+    for bad in [
+        json!({"name": "X", "component": "Bush", "imprints": [{"name": "A", "kind": "turned", "section": [[1, 0]]}]}),
+        json!({"name": "X", "component": "Bush", "imprints": [{"name": "A", "kind": "turned", "section": [[0, 0], [1, 1]]}]}),
+        json!({"name": "X", "component": "Bush", "imprints": [{"name": "A", "kind": "turned", "section": [[1, 0], [1, 1]], "arcs": [{"through": [1, 1], "between": [0, 2]}]}]}),
+        json!({"name": "X", "component": "Bush", "imprints": [{"name": "A", "section": [[1, 0], [1, 1]], "hole": {"diameter": 1}}]}),
+        json!({"name": "X", "component": "Bush", "imprints": [{"name": "A", "kind": "keepout", "at_face": "near", "hole": {"diameter": 1, "depth": 1}}]}),
+    ] {
+        assert!(s.execute("interface.define", &bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_target_whose_faces_the_axis_misses_gets_nothing_and_a_note() {
+    let mut s = Session::default();
+    plate_and_bush(&mut s, json!([chamfer("Chamfer", "near")]));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 2, "corner": [30, 0, 0], "body_name": "Side"}));
+    let placed =
+        run(&mut s, "interface.place", json!({"part": "Bush", "interface": "Press", "targets": {"Bore": ["Plate"], "Chamfer": ["Plate", "Side"]}}));
+    near(volume(&s, "Plate"), bored(2.0, 1.0));
+    near(volume(&s, "Side"), 200.0);
+    assert_eq!(placed["notes"].as_array().map(Vec::len), Some(1), "{placed}");
+    assert_eq!(placed["notes"][0]["body"], "Side");
+    // A placement that makes nothing at all is kept too: it makes its holes once the axis crosses.
+    let only = run(&mut s, "interface.place", json!({"part": "Bush", "interface": "Press", "targets": {"Chamfer": ["Side"]}}));
+    assert_eq!(only["features"], json!([]));
+    assert!(s.doc.feature(only["feature"].as_u64().unwrap()).is_some());
+    let notes = run(&mut s, "interface.check", json!({}))["notes"].clone();
+    let bodies: Vec<&str> = notes.as_array().unwrap().iter().filter_map(|n| n["body"].as_str()).collect();
+    assert_eq!(bodies, ["Side", "Side"], "{notes}");
+    assert!(notes[0]["note"].as_str().unwrap().contains("crosses no face"), "{notes}");
+}
