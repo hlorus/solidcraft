@@ -1677,8 +1677,7 @@ mod native {
         let first = output(&s);
         assert!(first.0.iter().any(|(id, _, component)| *component == 1 && s.doc.plugin_run(*id).is_none()), "the box is in the part: {first:?}");
         let counter = s.doc.next_id;
-        let reply =
-            s.execute("plugin.manage_rule", &json!({"plugin": "sample", "type": "seats", "name": "Wide", "from": "Normal", "active": true})).unwrap();
+        let reply = s.execute("plugin.manage_rule", &json!({"plugin": "sample", "type": "seats", "name": "Wide", "active": true})).unwrap();
         assert!(reply.get("param_warnings").is_none(), "{reply}");
         assert!(s.doc.next_id > counter, "the outer feature ran again");
         assert_eq!(s.doc.plugin_run(outer).unwrap().error, None);
