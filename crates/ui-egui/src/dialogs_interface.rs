@@ -400,6 +400,9 @@ pub fn define_commands(app: &SolveApp, k: &Define, inputs: &[SelInput]) -> Resul
                 against: r.against,
                 open: false,
                 flip: false,
+                at_face: None,
+                section: Vec::new(),
+                arcs: Vec::new(),
                 hole,
             };
             json!(imprint)

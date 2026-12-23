@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use solidcraft_doc::expr::Kind;
 use solidcraft_doc::joints::JointOrigin;
-use solidcraft_doc::{Document, FeatureKind, Imprint, ImprintKind, ImprintRun, Interface};
+use solidcraft_doc::{Document, FaceSide, FeatureKind, Imprint, ImprintKind, ImprintRun, Interface, ModelState};
 use solidcraft_geom::prelude::*;
 
 use super::CommandSpec;
@@ -35,9 +35,15 @@ pub static COMMANDS: &[CommandSpec] = &[
          starts (default 0), end?: length along the axis where it ends (then it cuts exactly from start to end, \
          no depth; a sink also into a target its axis misses but its side reaches), against?: bool (goes against the axis), open?: bool (a sink with an end: cut on without end out of \
          each target it overlaps, by that target's nearer face along the axis), flip?: bool (an open sink: by the \
-         farther face instead), hole: solid.hole's parameters without position, \
+         farther face instead), at_face?: near|far (its entry is where its axis crosses each target's nearer or farther face \
+         along the axis, against it with against: start and end measure from there, positive into the target; a target its \
+         axis crosses no face of is left out, and interface.check says so), hole: solid.hole's parameters without position, \
          direction and targets: diameter | thread | clearance (fit?), head?, type?, cb_diameter?, cb_depth?, \
-         cs_diameter?, cs_angle?, depth? (default through), …; strings may be expressions of the design's parameters}]; \
+         cs_diameter?, cs_angle?, depth? (default through), …; strings may be expressions of the design's parameters; \
+         kind turned instead: section: [[r, w], …] (radius from the axis and depth into the target from the entry, at start \
+         along the axis or on at_face: numbers in mm or length expressions; the first radius above zero), arcs?: [{through: \
+         [r, w], between: [i, i+1]}] (round segments of the section): closed along the axis, turned about it and cut out \
+         of each target; no hole}]; \
          depth?: length a placing command sets the frame into the body the part goes into by default; \
          each imprint's into?: seat|next (the body the part sits in, or the next one along the axis: for placing commands; \
          the engine reads neither); delete?: bool → {interface}: keeps the interface on the component, replacing the one of that name",
@@ -48,15 +54,18 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("interface.place", "Place Interface", place).icon("hole").at("SOLID", "ASSEMBLE").params(
         "part: occurrence id, or the name or id of a component placed once (0 or root: the design itself); interface: \
          its name; targets: [bodies] (every imprint into these) | {imprint name: [bodies]}; name?; feature?: an imprint \
-         row's id, to change that row (not its name) (its part, interface and targets) instead of adding one → {feature, features}: \
+         row's id, to change that row (not its name) (its part, interface and targets) instead of adding one → {feature, features, notes?}: \
          drills each imprint into its bodies where the part's interface is, and keeps a row before the holes that makes \
-         them again whenever the part moves or the values of its interface change, in that edit's undo step",
+         them again whenever the part moves or the values of its interface change, in that edit's undo step; notes: the \
+         targets an imprint on a face cut nothing in (its axis crosses none of their faces), as interface.check gives them",
     ),
     CommandSpec::new("interface.check", "Check Keep-outs", check).noundo().params(
         "part?: occurrence id, or the name or id of a component placed once (default: every placed part with \
-         interfaces) → {clashes: [{part, interface, imprint, body, volume}]}: the bodies of other parts that take room a \
-         keep-out of the part's interfaces keeps (a cylinder its diameter wide and its depth long, from its start along \
-         or against the axis), each body where its part is first placed",
+         interfaces) → {clashes: [{part, interface, imprint, body, volume}], notes: [{part, interface, imprint, body, note}]}: \
+         the bodies of other parts that take room a keep-out of the part's interfaces keeps (a cylinder its diameter wide \
+         and its depth long, from its start along or against the axis), each body where its part is first placed; notes: \
+         the targets of placed interfaces nothing is cut in, because the axis crosses no face of them for an imprint on a \
+         face, and the placements that could not make their holes again, with why",
     ),
 ];
 
@@ -175,7 +184,19 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(k) = PLACED.iter().find(|k| i.hole.contains_key(**k)) {
             return Err(bad(cmd, format!("imprint `{}`: the interface gives `{k}`", i.name)));
         }
-        let sized = ["diameter", "thread", "clearance"].iter().any(|k| i.hole.contains_key(*k));
+        let turned = i.kind == ImprintKind::Turned;
+        if turned {
+            turned_section(&s.doc, i).map_err(|why| bad(cmd, format!("imprint `{}`: {why}", i.name)))?;
+            if !i.hole.is_empty() || i.end.is_some() {
+                return Err(bad(cmd, format!("imprint `{}`: a turned imprint's section is its size: leave out `hole` and `end`", i.name)));
+            }
+        } else if !i.section.is_empty() || !i.arcs.is_empty() {
+            return Err(bad(cmd, format!("imprint `{}`: `section` and `arcs` are a turned imprint's (kind turned)", i.name)));
+        }
+        if i.at_face.is_some() && i.kind == ImprintKind::Keepout {
+            return Err(bad(cmd, format!("keep-out `{}`: `at_face` is for an imprint that cuts", i.name)));
+        }
+        let sized = turned || ["diameter", "thread", "clearance"].iter().any(|k| i.hole.contains_key(*k));
         if !sized || (i.kind == ImprintKind::Keepout && !i.hole.contains_key("diameter")) {
             return Err(bad(cmd, format!("imprint `{}` needs a diameter, a thread or a clearance (a keep-out: a diameter)", i.name)));
         }
@@ -300,6 +321,11 @@ fn resolve_in(doc: &Document, iface: &Interface, numbers: bool) -> std::result::
                     *value = json!(tidy(if kind == Kind::Angle { n.to_degrees() } else { n }));
                 }
             }
+            let name = imprint.name.clone();
+            for value in imprint.section.iter_mut().flatten().chain(imprint.arcs.iter_mut().flat_map(|a| a.through.iter_mut())) {
+                let n = length(doc, Some(&*value), "section").map_err(|why| format!("imprint `{name}`: {why}"))?;
+                *value = json!(tidy(n));
+            }
         }
         let end = match &imprint.end {
             Some(e) => Some(doc.eval(e, Kind::Length).map_err(|why| format!("imprint `{}`: `end`: {why}", imprint.name))?),
@@ -405,21 +431,56 @@ const OPEN_DEPTH: f64 = 1000.0;
 /// on a face): it is then drilled from that face.
 const OPEN_NEAR: f64 = 1e-3;
 
-/// What a row's holes would be made with now: per imprint and target, `solid.hole`'s parameters.
+/// What a row's holes would be made with now: per imprint and target, `solid.hole`'s parameters,
+/// or a turned imprint's entry, direction and section. An imprint on a face of a target its axis
+/// crosses no face of is kept as missed there: it makes nothing, and is made when that changes.
 fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, String> {
     let doc = s.placed_document();
     let (iface, at, axis) = resolve(s, &doc, run.part, &run.interface)?;
+    // The faces an imprint starts on are found on the targets without the row's holes, which
+    // follow it in the timeline: the holes along the axis would hide them.
+    let faces = match run.features.first() {
+        Some(first) if s.model.result(*first).is_some() => s.model.state_before(*first),
+        _ => s.model.state(),
+    };
     let mut out = Vec::new();
     for (imprint, start, end) in iface.imprints.iter().filter(|(i, ..)| i.kind != ImprintKind::Keepout) {
         let Some(targets) = run.targets.get(&imprint.name) else { continue };
         let start = *start;
-        // From its start to its end: drilled from just before the start (off any face there) the
-        // whole way, cutting what of its targets lies between.
-        if let Some(end) = *end {
-            let dir = if end >= start { axis } else { -axis };
-            let length = (end - start).abs();
-            let p = at + axis * start - dir * SPAN_RUN_IN;
-            for target in targets {
+        for target in targets {
+            // The frame it is measured in: the interface's, or for one on a face, that face where
+            // the axis crosses it, its axis into the target.
+            let (at, axis, along) = match imprint.at_face {
+                None => (at, axis, if imprint.against { -axis } else { axis }),
+                Some(side) => {
+                    let along = if imprint.against { -axis } else { axis };
+                    match crossing(&faces, &doc, target, at, along, side) {
+                        Some(p) => {
+                            let inward = if side == FaceSide::Near { along } else { -along };
+                            (p, inward, inward)
+                        }
+                        None => {
+                            out.push(json!({"imprint": imprint.name, "target": target, "missed": true}));
+                            continue;
+                        }
+                    }
+                }
+            };
+            if imprint.kind == ImprintKind::Turned {
+                let entry = at + along * start;
+                let (section, arcs) = turned_section(&doc, imprint)?;
+                out.push(json!({"imprint": imprint.name, "target": target, "turned": true,
+                                "entry": [tidy(entry.x), tidy(entry.y), tidy(entry.z)],
+                                "direction": [tidy(along.x), tidy(along.y), tidy(along.z)],
+                                "section": section, "arcs": arcs}));
+                continue;
+            }
+            // From its start to its end: drilled from just before the start (off any face there) the
+            // whole way, cutting what of its targets lies between.
+            if let Some(end) = *end {
+                let dir = if end >= start { axis } else { -axis };
+                let length = (end - start).abs();
+                let p = at + axis * start - dir * SPAN_RUN_IN;
                 let mut hole = imprint.hole.clone();
                 hole.insert("position".into(), json!([tidy(p.x), tidy(p.y), tidy(p.z)]));
                 hole.insert("direction".into(), json!([tidy(dir.x), tidy(dir.y), tidy(dir.z)]));
@@ -429,30 +490,79 @@ fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, Strin
                 let sink = imprint.kind == ImprintKind::Sink;
                 out.push(json!({"imprint": imprint.name, "target": target, "blind": false, "span": tidy(length), "sink": sink,
                                 "open": imprint.open, "flip": imprint.flip, "hole": hole}));
+                continue;
             }
-            continue;
-        }
-        let dir = if imprint.against { -axis } else { axis };
-        let through = !imprint.hole.contains_key("depth") && !imprint.hole.contains_key("to");
-        // A through hole drills from just before its start, wherever that is; a blind one starts
-        // on the target's first face its direction meets, its depth measured from there: found
-        // when it is drilled ([`drill`]), on the target as it is without the row's holes.
-        let p = at + axis * start - if through { dir * THROUGH_RUN_IN } else { Vec3::new(0.0, 0.0, 0.0) };
-        for target in targets {
+            let dir = along;
+            let through = !imprint.hole.contains_key("depth") && !imprint.hole.contains_key("to");
+            // A through hole drills from just before its start, wherever that is; a blind one starts
+            // on the target's first face its direction meets, its depth measured from there: found
+            // when it is drilled ([`drill`]), on the target as it is without the row's holes. One on
+            // a face starts on that face (from before it), its head's recess there, or from its start
+            // when that lies in the target.
+            let on_face = imprint.at_face.is_some();
+            let (p, blind, free) = if on_face && start <= 0.0 {
+                (at - dir * THROUGH_RUN_IN, true, false)
+            } else if on_face {
+                (at + dir * start, false, true)
+            } else {
+                (at + axis * start - if through { dir * THROUGH_RUN_IN } else { Vec3::new(0.0, 0.0, 0.0) }, !through, through)
+            };
             let mut hole = imprint.hole.clone();
             hole.insert("position".into(), json!([tidy(p.x), tidy(p.y), tidy(p.z)]));
             hole.insert("direction".into(), json!([tidy(dir.x), tidy(dir.y), tidy(dir.z)]));
             hole.insert("targets".into(), json!([target]));
-            if through {
+            if free {
                 hole.insert("from_position".into(), json!(true));
             }
-            out.push(json!({"imprint": imprint.name, "target": target, "blind": !through, "hole": hole}));
+            out.push(json!({"imprint": imprint.name, "target": target, "blind": blind, "hole": hole}));
         }
     }
     // Blind ones first: one that starts on the target's face must find it there, before a hole
     // through it on the same axis has opened that face.
     out.sort_by_key(|spec| spec["blind"].as_bool() != Some(true));
     Ok(out)
+}
+
+/// A turned imprint's section and round segments, in mm: refused when it has fewer than two
+/// points, a radius below zero, a first radius of zero, or a segment that joins no neighbours.
+#[allow(clippy::type_complexity)]
+fn turned_section(doc: &Document, imprint: &Imprint) -> std::result::Result<(Vec<[f64; 2]>, Vec<([usize; 2], [f64; 2])>), String> {
+    let pair = |v: &[Value; 2]| -> std::result::Result<[f64; 2], String> {
+        Ok([length(doc, Some(&v[0]), "section")?, length(doc, Some(&v[1]), "section")?])
+    };
+    let section: Vec<[f64; 2]> = imprint.section.iter().map(&pair).collect::<std::result::Result<_, _>>()?;
+    if section.len() < 2 {
+        return Err("a turned imprint needs a section of two points or more: [[r, w], …]".into());
+    }
+    if section.iter().any(|[r, _]| *r < 0.0) || section[0][0] <= 0.0 {
+        return Err("a section's radii are not below zero, and its first is above it".into());
+    }
+    let mut arcs = Vec::new();
+    for arc in &imprint.arcs {
+        let [i, j] = arc.between;
+        if j != i + 1 || j >= section.len() || arcs.iter().any(|(b, _): &([usize; 2], [f64; 2])| b[0] == i) {
+            return Err(format!("an arc joins two neighbouring points of the section, once: [i, i+1] (not [{i}, {j}])"));
+        }
+        let t = pair(&arc.through)?;
+        arcs.push((arc.between, [tidy(t[0]), tidy(t[1])]));
+    }
+    Ok((section.iter().map(|[r, w]| [tidy(*r), tidy(*w)]).collect(), arcs))
+}
+
+/// Where the line along `dir` through `at` (in the design's frame) crosses `target`'s nearer face
+/// along it (where it first goes in) or its farther one (where it last comes out), in `st`, the
+/// body where its part is first placed; `None` when it crosses none.
+fn crossing(st: &ModelState, doc: &Document, target: &str, at: Vec3, dir: Vec3, side: FaceSide) -> Option<Vec3> {
+    let body = st.body(target)?;
+    let placed = doc.component_transform(doc.body_component(target, body.feature));
+    let back = solidcraft_doc::mat_inverse(&placed)?;
+    let (from, way) = match side {
+        FaceSide::Near => (at - dir * OPEN_DEPTH, dir),
+        FaceSide::Far => (at + dir * OPEN_DEPTH, -dir),
+    };
+    let (o, d) = (solidcraft_doc::apply_point(&back, from), solidcraft_doc::apply_vector(&back, way));
+    let (t, _) = body.body.raycast_face(o, d).filter(|(t, _)| *t >= 0.0)?;
+    Some(from + way * t)
 }
 
 /// Where the ray from `from` along `dir` (a unit vector, in the world) first meets the body
@@ -567,8 +677,17 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
         let doc = s.placed_document().into_owned();
         let mut holes = Vec::new();
         for spec in specs {
-            let mut hole = spec["hole"].clone();
             let target = spec["target"].as_str().unwrap_or_default();
+            // A target an imprint on a face missed has nothing made in it; a turned imprint is cut
+            // where it meets its target, and nothing where it doesn't.
+            if spec["missed"].as_bool() == Some(true) {
+                continue;
+            }
+            if spec["turned"].as_bool() == Some(true) {
+                holes.push((spec["imprint"].as_str().unwrap_or("turned").to_owned(), target.to_owned(), spec.clone(), false));
+                continue;
+            }
+            let mut hole = spec["hole"].clone();
             let read = |k: &str| -> Option<Vec3> {
                 let v: Vec<f64> = serde_json::from_value(hole[k].clone()).ok()?;
                 Some(Vec3::new(*v.first()?, *v.get(1)?, *v.get(2)?))
@@ -675,7 +794,7 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
             holes.push((spec["imprint"].as_str().unwrap_or("hole").to_owned(), target.to_owned(), hole, true));
         }
         // (the last: whether where it starts is checked again: not for a room's span cut beside its
-        // axis, which starts off its target)
+        // axis, which starts off its target, nor for a turned imprint)
         for (imprint, target, mut hole, check) in holes {
             // Where it starts was found on the targets before any hole: one drilled from a point
             // in the material that an earlier hole of the row has opened to a face (a wheel's
@@ -686,6 +805,10 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
             }
             let base = format!("{interface} {imprint}");
             let free = (1..).map(|k| if k == 1 { base.clone() } else { format!("{base} {k}") }).find(|n| s.doc.find_feature(n).is_none());
+            if hole["turned"].as_bool() == Some(true) {
+                turn(s, free.as_deref().unwrap_or(&base), &target, &hole)?;
+                continue;
+            }
             hole["name"] = json!(free);
             s.execute("solid.hole", &hole)?;
         }
@@ -694,6 +817,59 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
     (s.active_component, s.active_occurrence_path) = active;
     made?;
     Ok(s.doc.features.iter().map(|f| f.id).filter(|id| !before.contains(id)).collect())
+}
+
+/// Cut a turned imprint (`spec`, from [`specs`]) out of `target`: its section drawn on a plane
+/// through its axis (x across it, y along it into the target), closed along the axis, and turned
+/// about it. A section that starts on the entry runs on a little above it, off the face there.
+fn turn(s: &mut Session, name: &str, target: &str, spec: &Value) -> Result<()> {
+    let cmd = "interface.place";
+    let read = |k: &str| -> Option<Vec3> {
+        let v: Vec<f64> = serde_json::from_value(spec[k].clone()).ok()?;
+        Some(Vec3::new(*v.first()?, *v.get(1)?, *v.get(2)?))
+    };
+    let (Some(o), Some(n)) = (read("entry"), read("direction")) else { return Err(bad(cmd, "a turned imprint lost its axis")) };
+    let section: Vec<[f64; 2]> = serde_json::from_value(spec["section"].clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let arcs: Vec<([usize; 2], [f64; 2])> = serde_json::from_value(spec["arcs"].clone()).map_err(|e| bad(cmd, e.to_string()))?;
+    let (Some(first), Some(last)) = (section.first().copied(), section.last().copied()) else { return Ok(()) };
+    let other = if n.x.abs() < 0.9 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+    let u = (other - n * other.dot(n)).normalized().ok_or_else(|| bad(cmd, "a turned imprint has no axis"))?;
+    // the outline: in from the axis to the first point (from above the entry when it is on it),
+    // along the section, and back to the axis and along it
+    let top = if first[1] <= 1e-9 { first[1] - THROUGH_RUN_IN } else { first[1] };
+    let mut edges: Vec<([f64; 2], [f64; 2], Option<[f64; 2]>)> = vec![([0.0, top], [first[0], top], None), ([first[0], top], first, None)];
+    for (i, pair) in section.windows(2).enumerate() {
+        edges.push((pair[0], pair[1], arcs.iter().find(|(b, _)| b[0] == i).map(|(_, t)| *t)));
+    }
+    edges.push((last, [0.0, last[1]], None));
+    edges.push(([0.0, last[1]], [0.0, top], None));
+    let base = format!("{name} section");
+    let free = (1..).map(|k| if k == 1 { base.clone() } else { format!("{base} {k}") }).find(|n| s.doc.find_feature(n).is_none());
+    let sketch =
+        s.execute("sketch.create", &json!({"plane": {"origin": [o.x, o.y, o.z], "x_dir": [u.x, u.y, u.z], "y_dir": [n.x, n.y, n.z]}, "name": free}))?;
+    let sk = sketch.get("sketch").and_then(Value::as_u64).ok_or_else(|| bad(cmd, "the section's sketch was not made"))?;
+    let drawn = (|| -> Result<()> {
+        for (a, b, through) in edges {
+            if (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9 {
+                continue;
+            }
+            match through {
+                None => s.execute("sketch.line", &json!({"points": [a, b]}))?,
+                Some(t) => s.execute("sketch.arc.three_point", &json!({"start": a, "end": b, "through": t}))?,
+            };
+        }
+        s.execute("sketch.finish", &json!({}))?;
+        Ok(())
+    })();
+    if let Err(e) = drawn {
+        let _ = s.execute("sketch.cancel", &json!({}));
+        return Err(e);
+    }
+    s.execute(
+        "solid.revolve",
+        &json!({"sketch": sk, "axis": {"origin": [o.x, o.y, o.z], "dir": [n.x, n.y, n.z]}, "operation": "cut", "targets": [target], "name": name}),
+    )?;
+    Ok(())
 }
 
 fn place(s: &mut Session, p: &Value) -> Result<Value> {
@@ -750,9 +926,13 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
     let mut run = ImprintRun { part, interface: iface.name.clone(), targets, ..Default::default() };
     let specs = specs(s, &run).map_err(|why| bad(cmd, why))?;
     let features = drill(s, &specs, &iface.name)?;
-    let Some(first) = features.first().and_then(|f| s.doc.feature_index(*f)) else {
+    // A placement whose imprints on a face crossed none of a target's is kept: it makes them
+    // when the target comes onto the axis.
+    let notes = missed(&specs, part, &iface.name);
+    let first = features.first().and_then(|f| s.doc.feature_index(*f));
+    if first.is_none() && notes.is_empty() {
         return Err(bad(cmd, "no hole was made"));
-    };
+    }
     run.features = features.clone();
     run.made_from = json!(specs);
     let kind = FeatureKind::Imprint { run };
@@ -765,11 +945,15 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // the row goes before its holes
     let doc = s.doc_mut();
-    if let Some(at) = doc.feature_index(id) {
+    if let (Some(at), Some(first)) = (doc.feature_index(id), first) {
         let row = doc.features.remove(at);
         doc.features.insert(first.min(doc.features.len()), row);
     }
-    Ok(json!({"feature": id, "features": features}))
+    let mut out = json!({"feature": id, "features": features});
+    if !notes.is_empty() {
+        out["notes"] = json!(notes);
+    }
+    Ok(out)
 }
 
 /// The imprint row `id` with another part, interface or targets: its holes made again where they
@@ -826,6 +1010,19 @@ fn remake(s: &mut Session, id: u64, run: &ImprintRun, specs: Vec<Value>) -> Resu
     attempt
 }
 
+/// What `specs` left out: a note for each target an imprint on a face found no face of.
+fn missed(specs: &[Value], part: u64, interface: &str) -> Vec<Value> {
+    specs
+        .iter()
+        .filter(|spec| spec["missed"].as_bool() == Some(true))
+        .map(|spec| {
+            let body = spec["target"].as_str().unwrap_or_default();
+            json!({"part": part, "interface": interface, "imprint": spec["imprint"], "body": body,
+                   "note": format!("its axis crosses no face of `{body}`: nothing is cut there")})
+        })
+        .collect()
+}
+
 /// The holes rows made are suppressed with their row, and not without it.
 fn follow_suppression(s: &mut Session) {
     let wanted: BTreeMap<u64, bool> =
@@ -852,6 +1049,10 @@ pub(crate) fn follow(s: &mut Session) -> Result<()> {
     }
     follow_suppression(s);
     let rows: Vec<u64> = s.doc.imprint_features().filter(|f| !f.suppressed).map(|f| f.id).collect();
+    // Imprints on a face find it on the model as this edit left it.
+    if !rows.is_empty() && s.model.is_stale() {
+        s.refresh();
+    }
     for id in rows {
         let Some(run) = s.doc.feature(id).and_then(|f| f.imprint_run()).cloned() else { continue };
         let outcome = match specs(s, &run) {
@@ -887,6 +1088,19 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let st = s.model.state();
     let mut clashes = Vec::new();
+    let mut notes = Vec::new();
+    for row in doc.imprint_features().filter(|f| !f.suppressed) {
+        let Some(run) = row.imprint_run() else { continue };
+        if !parts.contains(&run.part) && p.get("part").is_some_and(|v| !v.is_null()) {
+            continue;
+        }
+        if let Some(why) = &run.error {
+            notes.push(json!({"part": run.part, "interface": run.interface, "note": format!("its holes could not be made again: {why}")}));
+        }
+        if let Ok(specs) = specs(s, run) {
+            notes.extend(missed(&specs, run.part, &run.interface));
+        }
+    }
     for occ in parts {
         let Some(comp) = component_of(&doc, occ) else { continue };
         for iface in interfaces_of(s, &doc, comp).map_err(|why| bad(cmd, why))? {
@@ -923,7 +1137,7 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    Ok(json!({"clashes": clashes}))
+    Ok(json!({"clashes": clashes, "notes": notes}))
 }
 
 #[cfg(test)]
