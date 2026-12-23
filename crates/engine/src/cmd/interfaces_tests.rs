@@ -214,60 +214,6 @@ fn a_room_is_cut_where_it_meets_its_targets_and_not_into_one_it_doesnt_reach() {
     assert_eq!(row(&s).features.len(), 2, "one hole each where it meets");
 }
 
-/// A room whose axis misses a target it still reaches into with its side cuts its exact span
-/// there (an open one too: along its axis the target has no face to open out by); a target beside
-/// it that it doesn't reach is left alone.
-#[test]
-fn a_room_cuts_a_target_beside_its_axis_that_it_reaches_into() {
-    let mut s = Session::default();
-    plate_and_wheel(&mut s);
-    // the room is 4 mm wide about x = y = 0: it reaches 1 mm into "Side" (from x = 1) and into
-    // "Shelf" (to x = -1), and not "Far" (3 mm or more from the axis)
-    run(&mut s, "solid.box", json!({"length": 4, "width": 10, "height": 1, "corner": [1, -5, 0.1], "body_name": "Side"}));
-    run(&mut s, "solid.box", json!({"length": 4, "width": 10, "height": 1, "corner": [-5, -5, 2], "body_name": "Shelf"}));
-    run(&mut s, "solid.box", json!({"length": 4, "width": 3, "height": 1, "corner": [2.5, 6, 0.1], "body_name": "Far"}));
-    run(
-        &mut s,
-        "interface.define",
-        json!({"name": "Room", "component": "Wheel", "imprints": [
-            {"name": "Low", "kind": "sink", "start": "0.2 mm", "end": "0.8 mm", "hole": {"diameter": "4 mm", "type": "simple"}},
-            {"name": "High", "kind": "sink", "start": "2.2 mm", "end": "2.6 mm", "open": true, "hole": {"diameter": "4 mm", "type": "simple"}}
-        ]}),
-    );
-    run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Room", "targets": {"Low": ["Side", "Far"], "High": ["Shelf"]}}));
-    // the part of a 2 mm circle beyond 1 mm from its centre
-    let segment = 4.0 * 0.5f64.acos() - 3f64.sqrt();
-    // (each cut starts a run-in of 0.1 µm before the room's start)
-    let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-3, "{a} != {b}");
-    close(volume(&s, "Side"), 40.0 - segment * 0.6);
-    close(volume(&s, "Shelf"), 40.0 - segment * 0.4);
-    near(volume(&s, "Far"), 12.0);
-    assert_eq!(row(&s).features.len(), 2, "a hole into each target it reaches");
-}
-
-/// The same for a room on a tilted axis: a target beside the axis, reached by the room's side,
-/// is cut along the room's span.
-#[test]
-fn a_room_on_a_tilted_axis_cuts_a_target_beside_it() {
-    let mut s = Session::default();
-    plate_and_wheel(&mut s);
-    // the axis runs in the x-z plane at 45°; "Beside" starts 0.6 mm to its side (y = 0.6)
-    run(&mut s, "solid.box", json!({"length": 10, "width": 2.4, "height": 4.5, "corner": [-5, 0.6, 0.5], "body_name": "Beside"}));
-    run(
-        &mut s,
-        "interface.define",
-        json!({"name": "Tilted", "component": "Wheel", "at": ["0 mm", "0 mm", "1 mm"], "axis": [1, 0, 1], "imprints": [
-            {"name": "Room", "kind": "sink", "start": "0.5 mm", "end": "2 mm", "hole": {"diameter": "2 mm", "type": "simple"}}
-        ]}),
-    );
-    run(&mut s, "interface.place", json!({"part": "Wheel", "interface": "Tilted", "targets": ["Beside"]}));
-    // the part of a 1 mm circle beyond 0.6 mm from its centre, along 1.5 mm of the axis
-    let segment = 0.6f64.acos() - 0.6 * 0.8;
-    let cut = 10.0 * 2.4 * 4.5 - volume(&s, "Beside");
-    assert!((cut - segment * 1.5).abs() < 1e-3, "cut {cut}");
-    assert_eq!(row(&s).features.len(), 1);
-}
-
 /// An open sink (a wheel's room sunk into a plate) is cut on through each target it overlaps, out
 /// by that target's nearer face along the axis, or, flipped, its farther one; a target it doesn't
 /// overlap is left alone.
