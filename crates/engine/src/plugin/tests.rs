@@ -1616,6 +1616,76 @@ mod native {
         assert!(next["component"].as_u64().unwrap() > occurrence, "{next}");
     }
 
+    /// A feature whose run makes a component and runs a nested feature in it, which activates that
+    /// component by the id its caller made, runs again through a rule change in a fresh design: the
+    /// nested run finds the component again (the run happens in a copy of the session, which keeps
+    /// the ids too), nothing fails, and the features and the component keep their names and ids.
+    #[test]
+    fn a_nested_feature_runs_again_in_the_component_its_owner_makes_again() {
+        // (address, text) of each string the module passes to `run`; below the heap at 4096
+        let strings = [
+            (2304, "component.create".to_string()),
+            (2336, json!({"name": "Part", "grounded": false}).to_string()),
+            (2432, "plugin.feature".to_string()),
+            (2464, json!({"plugin": "sample", "entry": "inner", "params": {}}).to_string()),
+            (2560, "component.activate".to_string()),
+            (2592, json!({"component": 1}).to_string()),
+        ];
+        let call = |command: usize, args: usize| {
+            let ((c, ct), (a, at)) = (&strings[command], &strings[args]);
+            // a failed command traps, so the run fails (the result's case is at 0)
+            format!(
+                "i32.const {c} i32.const {} i32.const {a} i32.const {} i32.const 0 call $run i32.const 0 i32.load8_u if unreachable end",
+                ct.len(),
+                at.len()
+            )
+        };
+        // "outer" makes a component and runs "inner"; "inner" activates component 1 and adds a box
+        let code = format!("local.get 0 i32.load8_u i32.const 111 i32.eq if {} {} else {} call $box end", call(0, 1), call(2, 3), call(4, 5));
+        let data: String = strings.iter().map(|(at, text)| format!("    (data (i32.const {at}) \"{}\")\n", text.replace('"', "\\22"))).collect();
+        let template = component_template().replacen("(memory (;0;) 1)", "(memory (;0;) 2)", 1);
+        let source = template.replacen("      call $box\n      call $box\n", &format!("      {code}\n"), 1).replacen(
+            "    (data (;2;) (i32.const 2048) \"file.export\")\n",
+            &format!("    (data (;2;) (i32.const 2048) \"file.export\")\n{data}"),
+            1,
+        );
+        let fixture = Fixture::new("call $box");
+        std::fs::write(fixture.0.join("sample/plugin.wasm"), wat::parse_str(source).unwrap()).unwrap();
+        let mut m = manifest();
+        m["runtime"]["commands"] = json!(["solid.box", "component.create", "component.activate", "plugin.feature"]);
+        m["runtime"]["limits"]["fuel"] = json!(10_000_000);
+        m["runtime"]["rules"] = json!({"seats": {
+            "title": "Bearing seats",
+            "schema": {"type": "object", "properties": {"clearance": {"type": "number", "unit": "mm", "minimum": 0, "default": 0.02}}},
+            "default_rule": {"name": "Normal"}
+        }});
+        m["runtime"]["entries"] = json!([
+            {"name": "outer", "input_schema": {"type": "object", "properties": {"seat": {"type": "string", "x-solidcraft-rule": "seats"}}}},
+            {"name": "inner"}
+        ]);
+        std::fs::write(fixture.0.join("sample/plugin.json"), m.to_string()).unwrap();
+        let mut s = Session::default();
+        fixture.install(&mut s, json!({}));
+        let made = s.execute("plugin.feature", &json!({"plugin": "sample", "entry": "outer", "params": {}})).unwrap();
+        let outer = made["feature"].as_u64().unwrap();
+        assert_eq!(made["components"], json!([1]), "{made}");
+        let output = |s: &Session| {
+            let features: Vec<(u64, String, u64)> = s.doc.features.iter().map(|f| (f.id, f.name.clone(), f.component)).collect();
+            let components: Vec<(u64, String)> = s.doc.components.iter().map(|c| (c.id, c.name.clone())).collect();
+            (features, components)
+        };
+        let first = output(&s);
+        assert!(first.0.iter().any(|(id, _, component)| *component == 1 && s.doc.plugin_run(*id).is_none()), "the box is in the part: {first:?}");
+        let counter = s.doc.next_id;
+        let reply =
+            s.execute("plugin.manage_rule", &json!({"plugin": "sample", "type": "seats", "name": "Wide", "from": "Normal", "active": true})).unwrap();
+        assert!(reply.get("param_warnings").is_none(), "{reply}");
+        assert!(s.doc.next_id > counter, "the outer feature ran again");
+        assert_eq!(s.doc.plugin_run(outer).unwrap().error, None);
+        assert_eq!(output(&s), first, "the same features, component, names and ids");
+        std::fs::remove_dir_all(&fixture.0).unwrap();
+    }
+
     /// Plugin rules: a plugin's rule type lists its default rule until the design has rules; rules
     /// are added, copied from a starter rule, checked against the schema and made active; the
     /// active rule's number is a parameter; a feature runs again when the rule it picks (by name,

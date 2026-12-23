@@ -5982,7 +5982,8 @@ impl Session {
             checkpoints: Vec::new(),
             next_checkpoint: 1,
             replacements: 0,
-            remade_components: Vec::new(),
+            // a plugin's run happens in a copy: the components it makes take the kept ids there
+            remade_components: self.remade_components.clone(),
             visibility: self.visibility.clone(),
             camera: self.camera,
             render_camera: self.render_camera,
