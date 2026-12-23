@@ -5283,14 +5283,14 @@ impl Session {
             {
                 // a feature that failed to run again is named in the reply, with why
                 cmd::plugin_feature::rerun_changed(self, &before.doc).map(|failed| match value {
-                    Value::Object(mut o) if !failed.is_empty() => {
+                    (Value::Object(mut o), live) if !failed.is_empty() => {
                         let mut warnings = match o.remove("param_warnings") {
                             Some(Value::Array(inner)) => inner,
                             _ => Vec::new(),
                         };
                         warnings.extend(failed.into_iter().map(Value::String));
                         o.insert("param_warnings".into(), Value::Array(warnings));
-                        Value::Object(o)
+                        (Value::Object(o), live)
                     }
                     value => value,
                 })
