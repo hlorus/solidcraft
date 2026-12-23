@@ -64,7 +64,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .contract(&LIST_CONTRACT)
         .output(output_schema_for::<ParamListResult>)
         .params(
-        "favorites?: bool (only favourites), filter?: all|user|sketch|driven|feature|model|favorites → parameters (name, expression, unit, value (mm/deg in every \
+        "favorites?: bool (only favourites), filter?: all|user|sketch|driven|feature|rule|model|favorites (rule: the active plugin rules' numbers) → parameters (name, expression, unit, value (mm/deg in every \
          reply), display_value (in its own unit), source, feature/input, comment, favorite, uses, used_by, read_only, error) and cycles",
     ),
     CommandSpec::new("parameters.add", "Add User Parameter", crate::checked!("parameters.add", add))
@@ -669,7 +669,7 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
         .into_iter()
         .filter(|r| match filter.as_str() {
             "favorites" | "favourites" | "favorite" => r.favorite,
-            "user" | "sketch" | "driven" | "feature" => r.source == filter,
+            "user" | "sketch" | "driven" | "feature" | "rule" => r.source == filter,
             "model" => r.source != "user",
             _ => true,
         })

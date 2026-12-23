@@ -195,12 +195,19 @@ fn follow_suppression(s: &mut Session) {
 }
 
 /// After an edit: the features plugins made follow their rows' suppression, and those whose input
-/// names a parameter that changed since `before` run again, in timeline order (a later one sees
-/// what an earlier one changed). A failed run keeps the feature's output and records why.
+/// names a parameter that changed since `before`, or picks a rule that changed, run again, in
+/// timeline order (a later one sees what an earlier one changed). A feature another one's run made
+/// (a nested `plugin.feature`) is that run's to remake: when it needs to run again, the outermost
+/// feature that made it runs instead, once, and what it remakes doesn't run again on its own. A
+/// failed run keeps the feature's output and records why.
 pub(crate) fn rerun_changed(s: &mut Session, before: &Document) -> Result<()> {
     follow_suppression(s);
     let rows: Vec<u64> = s.doc.plugin_features().filter(|f| !f.suppressed).map(|f| f.id).collect();
+    let mut done: BTreeSet<u64> = BTreeSet::new();
     for id in rows {
+        if done.contains(&id) {
+            continue;
+        }
         let changed = s.doc.changed_params(before);
         let Some(run) = s.doc.plugin_run(id).cloned() else { continue };
         // A rule its input picks can change too: its values, the parameters its numbers read, or
@@ -209,13 +216,46 @@ pub(crate) fn rerun_changed(s: &mut Session, before: &Document) -> Result<()> {
         if !rules && !run.inputs().iter().any(|name| changed.contains(name)) {
             continue;
         }
-        if let Err(e) = remake(s, id, run)
-            && let Some(r) = s.doc_mut().plugin_run_mut(id)
+        let top = outermost(&s.doc, id);
+        if !done.insert(top) {
+            continue;
+        }
+        let Some(run) = s.doc.plugin_run(top).cloned() else { continue };
+        if let Err(e) = remake(s, top, run)
+            && let Some(r) = s.doc_mut().plugin_run_mut(top)
         {
             r.error = Some(e.to_string());
         }
+        done.extend(nested(&s.doc, top));
     }
     Ok(())
+}
+
+/// The outermost feature a plugin made whose run made `id` (through nested runs), else `id`.
+fn outermost(doc: &Document, mut id: u64) -> u64 {
+    let mut seen = BTreeSet::from([id]);
+    while let Some(owner) = doc.plugin_owner(id) {
+        if !seen.insert(owner) {
+            break;
+        }
+        id = owner;
+    }
+    id
+}
+
+/// The features plugins made that `id`'s run made, at any depth.
+fn nested(doc: &Document, id: u64) -> BTreeSet<u64> {
+    let mut out = BTreeSet::new();
+    let mut pending = vec![id];
+    while let Some(next) = pending.pop() {
+        let Some(run) = doc.plugin_run(next) else { continue };
+        for f in &run.features {
+            if doc.plugin_run(*f).is_some() && out.insert(*f) {
+                pending.push(*f);
+            }
+        }
+    }
+    out
 }
 
 fn feature(s: &mut Session, p: &Value) -> Result<Value> {
