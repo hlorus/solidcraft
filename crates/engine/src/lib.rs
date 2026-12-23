@@ -1671,6 +1671,10 @@ pub struct Session {
     /// that did is no edit of the design before it, so [`Session::execute`] never takes it for a
     /// change of render intent or part properties alone.
     replacements: u64,
+    /// While a feature a plugin made is made again: the ids the components its last run made and
+    /// their placements had, in the order they were made, for the components the new run makes
+    /// ([`cmd::plugin_feature::add_component`]).
+    pub(crate) remade_components: Vec<(u64, u64)>,
     /// The host's pre-command check (none by default: every command may run). It belongs to the
     /// host, not the design: opening or starting a design keeps it, and scratch copies carry it.
     command_check: Option<CommandCheck>,
@@ -2518,6 +2522,7 @@ impl Session {
             checkpoints: Vec::new(),
             next_checkpoint: 1,
             replacements: 0,
+            remade_components: Vec::new(),
             saved_visibility: visibility.clone(),
             scratch_visibility: None,
             scratch_doc: None,
@@ -5276,7 +5281,19 @@ impl Session {
                     && self.doc.plugin_features().next().is_some()
                     && !Arc::ptr_eq(&self.doc, &before.doc) =>
             {
-                cmd::plugin_feature::rerun_changed(self, &before.doc).map(|()| value)
+                // a feature that failed to run again is named in the reply, with why
+                cmd::plugin_feature::rerun_changed(self, &before.doc).map(|failed| match value {
+                    Value::Object(mut o) if !failed.is_empty() => {
+                        let mut warnings = match o.remove("param_warnings") {
+                            Some(Value::Array(inner)) => inner,
+                            _ => Vec::new(),
+                        };
+                        warnings.extend(failed.into_iter().map(Value::String));
+                        o.insert("param_warnings".into(), Value::Array(warnings));
+                        Value::Object(o)
+                    }
+                    value => value,
+                })
             }
             r => r,
         };
@@ -5965,6 +5982,7 @@ impl Session {
             checkpoints: Vec::new(),
             next_checkpoint: 1,
             replacements: 0,
+            remade_components: Vec::new(),
             visibility: self.visibility.clone(),
             camera: self.camera,
             render_camera: self.render_camera,
@@ -6201,6 +6219,7 @@ impl Session {
             checkpoints: Vec::new(),
             next_checkpoint: 1,
             replacements: 0,
+            remade_components: Vec::new(),
             visibility: Default::default(),
             camera: None,
             render_camera: None,
