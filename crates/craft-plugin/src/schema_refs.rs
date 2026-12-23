@@ -11,8 +11,8 @@ const MAX_DEPTH: usize = 16;
 /// The most `$ref`s one manifest may expand, so nested shared definitions can't multiply its size.
 const MAX_EXPANSIONS: usize = 10_000;
 /// The most bytes of definitions (as compact JSON) one manifest may copy in, all refs together, so
-/// a few refs to a large definition can't multiply its size either. 8 MiB is 64 times a manifest
-/// of 128 KiB.
+/// a few refs to a large definition can't multiply its size either. 8 MiB is 32 times a manifest
+/// of 256 KiB.
 const MAX_EXPANDED_BYTES: usize = 8 << 20;
 
 /// What expanding a manifest's refs has cost so far.
