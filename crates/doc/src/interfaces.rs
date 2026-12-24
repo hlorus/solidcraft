@@ -158,6 +158,11 @@ pub struct ImprintRun {
     /// they are made again.
     #[serde(default)]
     pub made_from: serde_json::Value,
+    /// The rooms (sinks from their start to their end) it made nothing of in a target because the
+    /// target is already open there, `[imprint, target]`: their span lies in a hole of it (a pivot's
+    /// room in the bore of a bush another part placed). It cuts them once the target closes there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taken: Vec<[String; 2]>,
     /// Why making them again last failed: the holes stay those made before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

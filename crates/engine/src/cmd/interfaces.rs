@@ -57,7 +57,9 @@ pub static COMMANDS: &[CommandSpec] = &[
          row's id, to change that row (not its name) (its part, interface and targets) instead of adding one → {feature, features, notes?}: \
          drills each imprint into its bodies where the part's interface is, and keeps a row before the holes that makes \
          them again whenever the part moves or the values of its interface change, in that edit's undo step; notes: the \
-         targets an imprint on a face cut nothing in (its axis crosses none of their faces), as interface.check gives them",
+         targets an imprint on a face cut nothing in (its axis crosses none of their faces), and those a room (a sink from \
+         its start to its end) found already open along its axis (its span in a hole already there), as interface.check \
+         gives them: such a placement is kept and cuts there once that changes; one whose imprints miss every target is refused",
     ),
     CommandSpec::new("interface.check", "Check Keep-outs", check).noundo().params(
         "part?: occurrence id, or the name or id of a component placed once (default: every placed part with \
@@ -642,12 +644,7 @@ fn reaches(s: &Session, doc: &Document, target: &str, start: Vec3, dir: Vec3, le
     if radius <= 0.0 {
         return false;
     }
-    // two directions across the axis
-    let cross = |a: Vec3, b: Vec3| Vec3::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
-    let other = if dir.x.abs() < 0.9 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
-    let u = cross(dir, other);
-    let u = u * (1.0 / u.dot(u).sqrt());
-    let v = cross(dir, u);
+    let (u, v) = across(dir);
     RINGS.iter().any(|ring| {
         (0..AROUND).any(|k| {
             let angle = std::f64::consts::TAU * k as f64 / AROUND as f64;
@@ -655,6 +652,54 @@ fn reaches(s: &Session, doc: &Document, target: &str, start: Vec3, dir: Vec3, le
             inside(s, doc, target, o) || entry(s, doc, target, o, dir).is_ok_and(|p| p.dist(o) <= length + 1e-9)
         })
     })
+}
+
+/// Two unit directions across the axis `dir` (a unit vector), square to it and to each other.
+fn across(dir: Vec3) -> (Vec3, Vec3) {
+    let cross = |a: Vec3, b: Vec3| Vec3::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+    let other = if dir.x.abs() < 0.9 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+    let u = cross(dir, other);
+    let u = u * (1.0 / u.dot(u).sqrt());
+    (u, cross(dir, u))
+}
+
+/// Whether `target` is open where a room, `radius` about the axis from `start` along `dir` for
+/// `length`, lies, but closes round it: lines along the axis at some distance from it meet the
+/// target within the room's span all the way round. A room in a hole that is already there (a
+/// pivot's room in the bore of a bush another part placed) is in its target, with nothing left
+/// to cut; a target beside the axis is met on one side only.
+fn encloses(s: &Session, doc: &Document, target: &str, start: Vec3, dir: Vec3, length: f64, radius: f64) -> bool {
+    const AROUND: usize = 12;
+    let (u, v) = across(dir);
+    [1.5, 2.0, 4.0, 8.0, 16.0, 32.0].iter().any(|k| {
+        let r = radius.max(0.05) * k;
+        (0..AROUND).all(|i| {
+            let angle = std::f64::consts::TAU * i as f64 / AROUND as f64;
+            let o = start + (u * angle.cos() + v * angle.sin()) * r;
+            inside(s, doc, target, o) || entry(s, doc, target, o, dir).is_ok_and(|p| p.dist(o) <= length + 1e-9)
+        })
+    })
+}
+
+/// Whether the room `spec` (from [`specs`]) meets `target` now: its span starts in it, goes into
+/// it before its end, or its side reaches into it.
+fn room_meets(s: &Session, spec: &Value, target: &str) -> bool {
+    let read = |k: &str| -> Option<Vec3> {
+        let v: Vec<f64> = serde_json::from_value(spec["hole"][k].clone()).ok()?;
+        Some(Vec3::new(*v.first()?, *v.get(1)?, *v.get(2)?))
+    };
+    let (Some(from), Some(dir), Some(length)) = (read("position"), read("direction"), spec["span"].as_f64()) else { return false };
+    let doc = s.placed_document();
+    let start = from + dir * SPAN_RUN_IN;
+    let radius = room_radius(&doc, &spec["hole"]);
+    inside(s, &doc, target, start)
+        || entry(s, &doc, target, start, dir).is_ok_and(|p| p.dist(start) <= length + 1e-9)
+        || reaches(s, &doc, target, start, dir, length, radius)
+}
+
+/// A room's radius: its widest diameter's half.
+fn room_radius(doc: &Document, hole: &Value) -> f64 {
+    ["diameter", "cb_diameter", "cs_diameter"].iter().filter_map(|k| length(doc, hole.get(*k), k).ok()).fold(0.0, f64::max) / 2.0
 }
 
 /// Whether `p` (in the design's frame) is inside `target`'s material, not on its faces.
@@ -665,11 +710,13 @@ fn inside(s: &Session, doc: &Document, target: &str, p: Vec3) -> bool {
     solidcraft_doc::mat_inverse(&placed).is_some_and(|back| body.body.contains(solidcraft_doc::apply_point(&back, p)))
 }
 
-/// Drill `specs` at the marker, in the design's frame; returns the holes, in timeline order.
-fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> {
+/// Drill `specs` at the marker, in the design's frame; returns the holes, in timeline order, and
+/// the rooms that found their target already open (`[imprint, target]`, [`ImprintRun::taken`]).
+fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<(Vec<u64>, Vec<[String; 2]>)> {
     let before: BTreeSet<u64> = s.doc.features.iter().map(|f| f.id).collect();
     let active = (s.active_component, s.active_occurrence_path.clone());
     (s.active_component, s.active_occurrence_path) = (0, None);
+    let mut taken = Vec::new();
     let made = (|| -> Result<()> {
         // Where each hole meets its target, on the targets as they are before any of them is
         // drilled: a hole whose axis misses its target (a part mated the wrong way round, a target
@@ -706,9 +753,11 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
             // A room (a sink from its start to its end) whose axis misses its target can still
             // reach into it with its side: there it cuts its exact span ([`reaches`]).
             let room = spec["sink"].as_bool() == Some(true);
-            let radius =
-                ["diameter", "cb_diameter", "cs_diameter"].iter().filter_map(|k| length(&doc, hole.get(*k), k).ok()).fold(0.0, f64::max) / 2.0;
+            let radius = room_radius(&doc, &hole);
             let reached = |s: &Session| room && reaches(s, &doc, target, start, dir, span.unwrap_or(0.0), radius);
+            // A room that meets nothing of its target where the target closes round it is in a hole
+            // already there: kept, to be cut once that changes.
+            let open_round = |s: &Session| room && encloses(s, &doc, target, start, dir, span.unwrap_or(0.0), radius);
             // An open sink: where it overlaps the target, drilled through it from its far end the way
             // out of the target that is nearer (or, flipped, farther): the span and all beyond it.
             if spec["open"].as_bool() == Some(true) {
@@ -718,6 +767,8 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
                 if !meets {
                     if reached(s) {
                         holes.push((imprint.to_owned(), target.to_owned(), hole, false));
+                    } else if open_round(s) {
+                        taken.push([imprint.to_owned(), target.to_owned()]);
                     }
                     continue;
                 }
@@ -762,6 +813,8 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
                 Err(_) if room => {
                     if reached(s) {
                         holes.push((imprint.to_owned(), target.to_owned(), hole, false));
+                    } else if open_round(s) {
+                        taken.push([imprint.to_owned(), target.to_owned()]);
                     }
                     continue;
                 }
@@ -775,6 +828,8 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
                 if room {
                     if reached(s) {
                         holes.push((imprint.to_owned(), target.to_owned(), hole, false));
+                    } else if open_round(s) {
+                        taken.push([imprint.to_owned(), target.to_owned()]);
                     }
                     continue;
                 }
@@ -816,7 +871,7 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<Vec<u64>> 
     })();
     (s.active_component, s.active_occurrence_path) = active;
     made?;
-    Ok(s.doc.features.iter().map(|f| f.id).filter(|id| !before.contains(id)).collect())
+    Ok((s.doc.features.iter().map(|f| f.id).filter(|id| !before.contains(id)).collect(), taken))
 }
 
 /// Cut a turned imprint (`spec`, from [`specs`]) out of `target`: its section drawn on a plane
@@ -925,16 +980,19 @@ fn place(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut run = ImprintRun { part, interface: iface.name.clone(), targets, ..Default::default() };
     let specs = specs(s, &run).map_err(|why| bad(cmd, why))?;
-    let features = drill(s, &specs, &iface.name)?;
-    // A placement whose imprints on a face crossed none of a target's is kept: it makes them
-    // when the target comes onto the axis.
-    let notes = missed(&specs, part, &iface.name);
+    let (features, taken) = drill(s, &specs, &iface.name)?;
+    // A placement whose imprints on a face crossed none of a target's, or whose rooms found a
+    // target already open there, is kept: it cuts them when that changes. One whose imprints miss
+    // every target is refused.
+    let mut notes = missed(&specs, part, &iface.name);
+    notes.extend(taken_notes(&taken, part, &iface.name));
     let first = features.first().and_then(|f| s.doc.feature_index(*f));
     if first.is_none() && notes.is_empty() {
         return Err(bad(cmd, "no hole was made"));
     }
     run.features = features.clone();
     run.made_from = json!(specs);
+    run.taken = taken;
     let kind = FeatureKind::Imprint { run };
     let part_name = s.doc.components.iter().find(|c| c.id == comp).map(|c| c.name.clone()).unwrap_or_else(|| s.doc.name.clone());
     let name = p.name.unwrap_or_else(|| format!("{} {}", part_name, iface.name));
@@ -996,9 +1054,11 @@ fn remake(s: &mut Session, id: u64, run: &ImprintRun, specs: Vec<Value>) -> Resu
         s.doc_mut().marker = Some((row + 1).min(s.doc.features.len()));
         let made = drill(s, &specs, &run.interface);
         restore_marker(s.doc_mut(), anchor);
-        let features = keep_ids(s.doc_mut(), &previous, made?);
+        let (made, taken) = made?;
+        let features = keep_ids(s.doc_mut(), &previous, made);
         if let Some(r) = s.doc_mut().imprint_run_mut(id) {
             r.features = features;
+            r.taken = taken;
             r.made_from = json!(specs);
             r.error = None;
         }
@@ -1021,6 +1081,26 @@ fn missed(specs: &[Value], part: u64, interface: &str) -> Vec<Value> {
                    "note": format!("its axis crosses no face of `{body}`: nothing is cut there")})
         })
         .collect()
+}
+
+/// A note for each room that found its target already open ([`ImprintRun::taken`]).
+fn taken_notes(taken: &[[String; 2]], part: u64, interface: &str) -> Vec<Value> {
+    taken
+        .iter()
+        .map(|[imprint, body]| {
+            json!({"part": part, "interface": interface, "imprint": imprint, "body": body,
+                   "note": format!("nothing left to cut in `{body}`: already open along its axis")})
+        })
+        .collect()
+}
+
+/// Whether a room the row `run` found its target already open for meets it now (the hole it lay
+/// in went, or got smaller): the row is then made again.
+fn reopened(s: &Session, run: &ImprintRun) -> bool {
+    let Some(specs) = run.made_from.as_array() else { return false };
+    run.taken.iter().any(|[imprint, target]| {
+        specs.iter().filter(|spec| spec["imprint"] == imprint.as_str() && spec["target"] == target.as_str()).any(|spec| room_meets(s, spec, target))
+    })
 }
 
 /// The holes rows made are suppressed with their row, and not without it.
@@ -1056,7 +1136,7 @@ pub(crate) fn follow(s: &mut Session) -> Result<()> {
     for id in rows {
         let Some(run) = s.doc.feature(id).and_then(|f| f.imprint_run()).cloned() else { continue };
         let outcome = match specs(s, &run) {
-            Ok(specs) if json!(specs) == run.made_from => Ok(()),
+            Ok(specs) if json!(specs) == run.made_from && !reopened(s, &run) => Ok(()),
             Ok(specs) => remake(s, id, &run, specs).map_err(|e| e.to_string()),
             Err(why) => Err(why),
         };
@@ -1100,6 +1180,7 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
         if let Ok(specs) = specs(s, run) {
             notes.extend(missed(&specs, run.part, &run.interface));
         }
+        notes.extend(taken_notes(&run.taken, run.part, &run.interface));
     }
     for occ in parts {
         let Some(comp) = component_of(&doc, occ) else { continue };

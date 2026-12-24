@@ -1887,6 +1887,14 @@ that target, and the row makes the cut once the target comes onto the axis. A pl
 nothing at all is kept for the same reason. `interface.check` also notes a row whose cuts could not
 be made again, with why.
 
+**A room in a hole that is already there.** A room (a sink from its start to its end) whose span
+lies in a hole its target already has, closed round it but open along its axis (a pivot's room in
+the bore of a bush another part placed in the same plate), has nothing left to cut there. The
+placement keeps it with a note, "nothing left to cut in `A`: already open along its axis", in its
+reply and in `interface.check`, and cuts it once the target closes there: the other part's hole
+is made smaller, or that part is placed elsewhere or its placement deleted. A placement whose
+imprints miss every target, with no such note, is still refused: "no hole was made".
+
 ## Exporters
 
 An exporter writes the open design as a file of another format. It is an export slot in the sense
