@@ -450,14 +450,22 @@ fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, Strin
         let Some(targets) = run.targets.get(&imprint.name) else { continue };
         let start = *start;
         for target in targets {
+            // Whether the face was found beside the axis, a hole already there having opened it.
+            let mut open_axis = false;
             // The frame it is measured in: the interface's, or for one on a face, that face where
             // the axis crosses it, its axis into the target.
             let (at, axis, along) = match imprint.at_face {
                 None => (at, axis, if imprint.against { -axis } else { axis }),
                 Some(side) => {
                     let along = if imprint.against { -axis } else { axis };
-                    match crossing(&faces, &doc, target, at, along, side) {
-                        Some(p) => {
+                    let radius = if imprint.kind == ImprintKind::Turned {
+                        turned_section(&doc, imprint)?.0.iter().map(|[r, _]| *r).fold(0.0, f64::max)
+                    } else {
+                        room_radius(&doc, &json!(imprint.hole))
+                    };
+                    match crossing(&faces, &doc, target, at, along, side, radius) {
+                        Some((p, beside)) => {
+                            open_axis = beside;
                             let inward = if side == FaceSide::Near { along } else { -along };
                             (p, inward, inward)
                         }
@@ -490,8 +498,12 @@ fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, Strin
                 hole.insert("from_position".into(), json!(true));
                 hole.insert("targets".into(), json!([target]));
                 let sink = imprint.kind == ImprintKind::Sink;
-                out.push(json!({"imprint": imprint.name, "target": target, "blind": false, "span": tidy(length), "sink": sink,
-                                "open": imprint.open, "flip": imprint.flip, "hole": hole}));
+                let mut spec = json!({"imprint": imprint.name, "target": target, "blind": false, "span": tidy(length), "sink": sink,
+                                "open": imprint.open, "flip": imprint.flip, "hole": hole});
+                if open_axis {
+                    spec["open_axis"] = json!(true);
+                }
+                out.push(spec);
                 continue;
             }
             let dir = along;
@@ -502,7 +514,11 @@ fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, Strin
             // a face starts on that face (from before it), its head's recess there, or from its start
             // when that lies in the target.
             let on_face = imprint.at_face.is_some();
-            let (p, blind, free) = if on_face && start <= 0.0 {
+            // On a face found beside an open axis, it is drilled from just off that face on the
+            // axis, in the hole there: a point the axis can't find a face from.
+            let (p, blind, free) = if open_axis && start <= 0.0 {
+                (at - dir * SPAN_RUN_IN, false, true)
+            } else if on_face && start <= 0.0 {
                 (at - dir * THROUGH_RUN_IN, true, false)
             } else if on_face {
                 (at + dir * start, false, true)
@@ -516,7 +532,11 @@ fn specs(s: &Session, run: &ImprintRun) -> std::result::Result<Vec<Value>, Strin
             if free {
                 hole.insert("from_position".into(), json!(true));
             }
-            out.push(json!({"imprint": imprint.name, "target": target, "blind": blind, "hole": hole}));
+            let mut spec = json!({"imprint": imprint.name, "target": target, "blind": blind, "hole": hole});
+            if open_axis {
+                spec["open_axis"] = json!(true);
+            }
+            out.push(spec);
         }
     }
     // Blind ones first: one that starts on the target's face must find it there, before a hole
@@ -554,7 +574,9 @@ fn turned_section(doc: &Document, imprint: &Imprint) -> std::result::Result<(Vec
 /// Where the line along `dir` through `at` (in the design's frame) crosses `target`'s nearer face
 /// along it (where it first goes in) or its farther one (where it last comes out), in `st`, the
 /// body where its part is first placed; `None` when it crosses none.
-fn crossing(st: &ModelState, doc: &Document, target: &str, at: Vec3, dir: Vec3, side: FaceSide) -> Option<Vec3> {
+/// Where an axis a hole already there has opened crosses no face, a line beside it within
+/// `radius` does: the face there, brought back onto the axis; the flag says it came from beside it.
+fn crossing(st: &ModelState, doc: &Document, target: &str, at: Vec3, dir: Vec3, side: FaceSide, radius: f64) -> Option<(Vec3, bool)> {
     let body = st.body(target)?;
     let placed = doc.component_transform(doc.body_component(target, body.feature));
     let back = solidcraft_doc::mat_inverse(&placed)?;
@@ -562,9 +584,14 @@ fn crossing(st: &ModelState, doc: &Document, target: &str, at: Vec3, dir: Vec3, 
         FaceSide::Near => (at - dir * OPEN_DEPTH, dir),
         FaceSide::Far => (at + dir * OPEN_DEPTH, -dir),
     };
-    let (o, d) = (solidcraft_doc::apply_point(&back, from), solidcraft_doc::apply_vector(&back, way));
-    let (t, _) = body.body.raycast_face(o, d).filter(|(t, _)| *t >= 0.0)?;
-    Some(from + way * t)
+    let hit = |off: Vec3| {
+        let (o, d) = (solidcraft_doc::apply_point(&back, from + off), solidcraft_doc::apply_vector(&back, way));
+        body.body.raycast_face(o, d).filter(|(t, _)| *t >= 0.0).map(|(t, _)| t)
+    };
+    ring_offsets(dir, radius).into_iter().find_map(|ring| {
+        let t: Vec<f64> = ring.iter().map(|o| hit(*o)).collect::<Option<_>>()?;
+        Some((from + way * t[0], ring[0].dot(ring[0]) > 0.0))
+    })
 }
 
 /// Where the ray from `from` along `dir` (a unit vector, in the world) first meets the body
@@ -652,6 +679,23 @@ fn reaches(s: &Session, doc: &Document, target: &str, start: Vec3, dir: Vec3, le
             inside(s, doc, target, o) || entry(s, doc, target, o, dir).is_ok_and(|p| p.dist(o) <= length + 1e-9)
         })
     })
+}
+
+/// Where to read a target about an axis `dir` for an imprint `radius` wide: on the axis first, then
+/// on rings of lines beside it within the imprint, should a hole already there have opened the
+/// axis. A ring counts only when every line of it finds the target, which then closes round the
+/// axis: a target beside the axis is not read this way.
+fn ring_offsets(dir: Vec3, radius: f64) -> Vec<Vec<Vec3>> {
+    const AROUND: usize = 8;
+    let mut out = vec![vec![Vec3::new(0.0, 0.0, 0.0)]];
+    if radius > 0.0 {
+        let (u, v) = across(dir);
+        for ring in [0.5, 0.75, 0.9] {
+            let angles = (0..AROUND).map(|k| std::f64::consts::TAU * k as f64 / AROUND as f64);
+            out.push(angles.map(|a| (u * a.cos() + v * a.sin()) * (radius * ring)).collect());
+        }
+    }
+    out
 }
 
 /// Two unit directions across the axis `dir` (a unit vector), square to it and to each other.
@@ -763,28 +807,39 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<(Vec<u64>,
             if spec["open"].as_bool() == Some(true) {
                 let length = span.unwrap_or(0.0);
                 let end = start + dir * length;
-                let meets = inside(s, &doc, target, start) || entry(s, &doc, target, start, dir).is_ok_and(|p| p.dist(start) <= length + 1e-9);
-                if !meets {
+                // Read on its axis, or where a hole already there (a bore through the target) has
+                // opened the axis, on a line beside it within the sink, where the target still is:
+                // its faces there are the ones it opens out to.
+                let meets_at = |o: Vec3| {
+                    let p = start + o;
+                    inside(s, &doc, target, p) || entry(s, &doc, target, p, dir).is_ok_and(|q| q.dist(p) <= length + 1e-9)
+                };
+                let beside = ring_offsets(dir, radius).into_iter().find(|ring| ring.iter().all(|o| meets_at(*o))).map(|ring| ring[0]);
+                let Some(o) = beside else {
                     if reached(s) {
                         holes.push((imprint.to_owned(), target.to_owned(), hole, false));
                     } else if open_round(s) {
                         taken.push([imprint.to_owned(), target.to_owned()]);
                     }
                     continue;
-                }
-                let (back, ahead) = (leave(s, &doc, target, start, -dir), leave(s, &doc, target, end, dir));
+                };
+                let off_axis = o.dot(o) > 0.0;
+                let (back, ahead) = (leave(s, &doc, target, start + o, -dir), leave(s, &doc, target, end + o, dir));
                 let forward = (ahead < back) != (spec["flip"].as_bool() == Some(true));
                 let (from, way) = if forward { (start - dir * SPAN_RUN_IN, dir) } else { (end + dir * SPAN_RUN_IN, -dir) };
                 // drilled from there when it lies well inside the material; otherwise (on or by a
                 // face, as a span that ends at one does, or outside the target, as one that crosses
                 // it whole does) from where its way out first meets the target, on that face, as
                 // deep as no part is: a hole that starts on a face needs a depth
-                let within =
-                    inside(s, &doc, target, from) && leave(s, &doc, target, from, way) > OPEN_NEAR && leave(s, &doc, target, from, -way) > OPEN_NEAR;
+                let within = inside(s, &doc, target, from + o)
+                    && leave(s, &doc, target, from + o, way) > OPEN_NEAR
+                    && leave(s, &doc, target, from + o, -way) > OPEN_NEAR;
                 let at = if within {
                     from
                 } else {
-                    match entry(s, &doc, target, from - way * (10.0 * OPEN_NEAR), way) {
+                    match entry(s, &doc, target, from + o - way * (10.0 * OPEN_NEAR), way) {
+                        // back on the axis, and off the face there when the axis is open
+                        Ok(p) if off_axis => p - o - way * SPAN_RUN_IN,
                         Ok(p) => p,
                         Err(_) => continue,
                     }
@@ -793,12 +848,23 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<(Vec<u64>,
                 hole["direction"] = json!([tidy(way.x), tidy(way.y), tidy(way.z)]);
                 if let Some(h) = hole.as_object_mut() {
                     h.remove("depth");
-                    if !within {
+                    // On an open axis it starts in the hole there, never on a face: drilled from
+                    // that point, as deep as no part is.
+                    if off_axis && !within {
+                        h.insert("depth".into(), json!(format!("{OPEN_DEPTH} mm")));
+                    } else if !within {
                         h.remove("from_position");
                         h.insert("depth".into(), json!(format!("{OPEN_DEPTH} mm")));
                     }
                 }
-                holes.push((imprint.to_owned(), target.to_owned(), hole, true));
+                // (where it starts isn't checked again on an open axis: the axis finds nothing there)
+                holes.push((imprint.to_owned(), target.to_owned(), hole, !off_axis));
+                continue;
+            }
+            // An imprint on a face whose axis a hole already there has opened was placed on the face
+            // beside it ([`specs`]): nothing on the axis to check it against.
+            if spec["open_axis"].as_bool() == Some(true) {
+                holes.push((imprint.to_owned(), target.to_owned(), hole, false));
                 continue;
             }
             // A sink from its start to its end (a part's room) is cut where it meets a target, and

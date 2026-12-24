@@ -2072,6 +2072,13 @@ reply and in `interface.check`, and cuts it once the target closes there: the ot
 is made smaller, or that part is placed elsewhere or its placement deleted. A placement whose
 imprints miss every target, with no such note, is still refused: "no hole was made".
 
+**A hole already on the axis.** An open sink, and an imprint on a face, read the target along
+their axis to find the faces they open out to or start on. Where a hole already there has opened
+the axis (another part's bore right through the plate), they read it on a ring of lines round the
+axis within their own diameter instead, when the target closes round the axis there: the recess
+still opens out to the plate's face, and the chamfer still starts on it. A target beside the
+axis, met by only part of such a ring, is not read this way.
+
 ## Exporters
 
 An exporter writes the open design as a file of another format. It is an export slot in the sense
