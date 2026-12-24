@@ -636,3 +636,62 @@ fn a_room_in_a_hole_already_there_is_kept_with_a_note_and_cut_once_the_hole_goes
     let err = s.execute("interface.place", &json!({"part": "Pivot", "interface": "Room", "targets": ["Far"]})).unwrap_err();
     assert!(err.to_string().contains("no hole was made"), "{err}");
 }
+
+/// Volumes to a hundredth of a mm³: an open sink is drilled from a tenth of a micrometre before
+/// its span.
+fn about(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-2, "{a} != {b}");
+}
+
+/// A plate Ø10 × 2 mm from z = 0 up, with a part "Part" whose interface "Iface" (at the origin,
+/// along +z) has `imprints`; with `bored`, first a part whose interface bores a 0.8 mm hole right
+/// through it on the same axis. The plate's volume as it then is.
+fn bored_plate(s: &mut Session, bored: bool, imprints: Value) -> f64 {
+    run(s, "solid.cylinder", json!({"diameter": 10, "height": 2, "base": [0, 0, 0], "axis": "Z", "body_name": "Plate"}));
+    let mut parts = vec![("Part", "Iface", imprints)];
+    if bored {
+        parts.insert(
+            0,
+            ("Borer", "Bore", json!([{"name": "Bore", "kind": "hole", "start": "-20 mm", "end": "20 mm", "hole": {"diameter": "0.8 mm"}}])),
+        );
+    }
+    for (i, (part, iface, imprints)) in parts.into_iter().enumerate() {
+        run(s, "component.create", json!({"name": part}));
+        run(s, "solid.box", json!({"length": 1, "width": 1, "height": 1, "corner": [20 + 5 * i, 20, 0]}));
+        run(s, "component.activate", json!({"component": "root"}));
+        run(s, "interface.define", json!({"name": iface, "component": part, "imprints": imprints}));
+        if part == "Borer" {
+            run(s, "interface.place", json!({"part": part, "interface": iface, "targets": ["Plate"]}));
+        }
+    }
+    volume(s, "Plate")
+}
+
+#[test]
+fn an_open_sink_opens_out_to_the_face_round_a_hole_already_on_its_axis() {
+    let pi = std::f64::consts::PI;
+    let recess = json!([{"name": "Recess", "kind": "sink", "start": "0.8 mm", "end": "1.0 mm", "open": true, "flip": true,
+                         "hole": {"diameter": "6 mm", "type": "simple"}}]);
+    // Without the bore: from 0.8 mm out to the plate's top at 2 mm.
+    let mut s = Session::default();
+    about(bored_plate(&mut s, false, recess.clone()), pi * 25.0 * 2.0);
+    run(&mut s, "interface.place", json!({"part": "Part", "interface": "Iface", "targets": ["Plate"]}));
+    about(volume(&s, "Plate"), pi * 25.0 * 2.0 - pi * 9.0 * 1.2);
+    // With a 0.8 mm bore through the plate on its axis first: the same recess, out to the same face.
+    let mut s = Session::default();
+    about(bored_plate(&mut s, true, recess), pi * 25.0 * 2.0 - pi * 0.16 * 2.0);
+    run(&mut s, "interface.place", json!({"part": "Part", "interface": "Iface", "targets": ["Plate"]}));
+    about(volume(&s, "Plate"), pi * 25.0 * 2.0 - pi * 0.16 * 2.0 - pi * (9.0 - 0.16) * 1.2);
+}
+
+#[test]
+fn an_imprint_on_a_face_finds_that_face_round_a_hole_already_on_its_axis() {
+    let pi = std::f64::consts::PI;
+    // 3 mm wide, 0.5 mm deep, from the plate's underside (its nearer face along +z).
+    let counterbore = json!([{"name": "Seat", "kind": "seat", "at_face": "near", "hole": {"diameter": "3 mm", "type": "simple", "depth": "0.5 mm"}}]);
+    let mut s = Session::default();
+    let before = bored_plate(&mut s, true, counterbore);
+    let placed = run(&mut s, "interface.place", json!({"part": "Part", "interface": "Iface", "targets": ["Plate"]}));
+    assert!(placed.get("notes").is_none(), "{placed}");
+    about(volume(&s, "Plate"), before - pi * (2.25 - 0.16) * 0.5);
+}
