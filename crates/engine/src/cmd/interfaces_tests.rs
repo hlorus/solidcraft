@@ -581,3 +581,58 @@ fn a_target_whose_faces_the_axis_misses_gets_nothing_and_a_note() {
     assert_eq!(bodies, ["Side", "Side"], "{notes}");
     assert!(notes[0]["note"].as_str().unwrap().contains("crosses no face"), "{notes}");
 }
+
+/// A 20 × 20 × 2 mm plate whose top is at z = 0, a part "Bush" whose interface "Seat" bores a hole
+/// `bush_d` wide (0.9 mm) through it along z, and a part "Pivot" whose interface "Room" is an open
+/// sink 0.4 mm wide on the same axis, from 1 mm above the plate to 3 mm down.
+fn bush_and_pivot(s: &mut Session) {
+    run(s, "parameters.add", json!({"name": "bush_d", "expression": "0.9 mm"}));
+    run(s, "solid.box", json!({"length": 20, "width": 20, "height": 2, "corner": [-10, -10, -2], "body_name": "Plate"}));
+    for (part, z) in [("Bush", 5), ("Pivot", 8)] {
+        run(s, "component.create", json!({"name": part}));
+        run(s, "solid.box", json!({"length": 1, "width": 1, "height": 1, "corner": [-0.5, -0.5, z]}));
+        run(s, "component.activate", json!({"component": "root"}));
+    }
+    run(
+        s,
+        "interface.define",
+        json!({"name": "Seat", "component": "Bush", "axis": [0, 0, -1], "imprints": [
+            {"name": "Bore", "start": "-1 mm", "end": "3 mm", "hole": {"diameter": "bush_d", "type": "simple"}}]}),
+    );
+    run(
+        s,
+        "interface.define",
+        json!({"name": "Room", "component": "Pivot", "axis": [0, 0, -1], "imprints": [
+            {"name": "Room", "kind": "sink", "start": "-1 mm", "end": "3 mm", "open": true, "hole": {"diameter": "0.4 mm", "type": "simple"}}]}),
+    );
+}
+
+#[test]
+fn a_room_in_a_hole_already_there_is_kept_with_a_note_and_cut_once_the_hole_goes() {
+    let mut s = Session::default();
+    bush_and_pivot(&mut s);
+    let pi = std::f64::consts::PI;
+    let bush = run(&mut s, "interface.place", json!({"part": "Bush", "interface": "Seat", "targets": ["Plate"]}));
+    near(volume(&s, "Plate"), 800.0 - pi * 0.45f64.powi(2) * 2.0);
+    // The room lies in the bush's bore: nothing left to cut, but no mistake either.
+    let pivot = run(&mut s, "interface.place", json!({"part": "Pivot", "interface": "Room", "targets": ["Plate"]}));
+    assert_eq!(pivot["features"], json!([]), "{pivot}");
+    assert!(pivot["notes"][0]["note"].as_str().unwrap().contains("already open along its axis"), "{pivot}");
+    let id = pivot["feature"].as_u64().unwrap();
+    let kept = |s: &Session| s.doc.feature(id).and_then(|f| f.imprint_run()).cloned().expect("the room's row");
+    assert_eq!(kept(&s).taken, [["Room".to_string(), "Plate".to_string()]]);
+    let notes = run(&mut s, "interface.check", json!({}))["notes"].clone();
+    assert!(notes.as_array().unwrap().iter().any(|n| n["imprint"] == "Room" && n["body"] == "Plate"), "{notes}");
+    // The bush's hole made narrower than the room: the room is cut now.
+    run(&mut s, "parameters.change", json!({"name": "bush_d", "expression": "0.3 mm"}));
+    assert_eq!(kept(&s).features.len(), 1, "{:?}", kept(&s));
+    assert!(kept(&s).taken.is_empty());
+    near(volume(&s, "Plate"), 800.0 - pi * 0.2f64.powi(2) * 2.0);
+    // Its bush placement gone, the room stays.
+    run(&mut s, "timeline.delete", json!({"feature": bush["feature"]}));
+    near(volume(&s, "Plate"), 800.0 - pi * 0.2f64.powi(2) * 2.0);
+    // A room that misses every target is still refused.
+    run(&mut s, "solid.box", json!({"length": 4, "width": 4, "height": 2, "corner": [30, 0, -2], "body_name": "Far"}));
+    let err = s.execute("interface.place", &json!({"part": "Pivot", "interface": "Room", "targets": ["Far"]})).unwrap_err();
+    assert!(err.to_string().contains("no hole was made"), "{err}");
+}
