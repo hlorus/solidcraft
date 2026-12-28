@@ -3717,7 +3717,7 @@ fn show_dialog(app: &mut SolveApp, ctx: &egui::Context, dialog: &mut EntryDialog
         // A rule picker's action is its "Edit rules…": the manager of its rule type, on the rule
         // it shows. Closed again, the picker lists the rules as they are then.
         if let Some((kind, rule)) = rule_picker(dialog, &key) {
-            crate::dialogs_plugin_rules::open(app, &dialog.plugin.id, &kind, Some(&rule));
+            crate::dialogs_plugin_rules::open(app, &dialog.plugin.id, &kind, Some(rule.as_str()));
         } else {
             let id = dialog.id;
             app.pick_folder("", move |app, path| {

@@ -186,7 +186,7 @@ pub fn rows(app: &mut SolveApp, host: &mut impl ToolBody, k: &mut PluginRules) -
             *fields = load(app, &rule_type.schema, values);
             let shown = rules.get(*pick).map(|r| r.name.as_str());
             let set = app.session.doc.rule_set(plugin.as_str(), kind.as_str());
-            let current = set.and_then(|s| s.active_name()).unwrap_or(&rule_type.default_rule.name);
+            let current = set.and_then(|s| s.active_name()).unwrap_or(rule_type.default_rule.name.as_str());
             *active = *pick >= rules.len() || shown == Some(current);
         },
         fields: {

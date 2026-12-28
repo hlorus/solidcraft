@@ -46,7 +46,7 @@ fn seat(h: &mut Harness, name: &str, rule: &str) -> u64 {
 
 fn form(h: &mut Harness) -> &mut PluginRules {
     match h.app.dialog.as_mut().map(|d| &mut d.kind) {
-        Some(Kind::PluginRules(k)) => k,
+        Some(Kind::PluginRules(k)) => &mut **k,
         other => panic!("the rules manager is open: {other:?}"),
     }
 }
@@ -69,8 +69,8 @@ fn manage(h: &mut Harness, rule: Option<&str>) {
 
 /// Choose "New rule…" named `name`.
 fn new_rule(h: &mut Harness, name: &str) {
-    let k = form(h);
-    k.pick = rules(&h.app, "bearings", "seats").len();
+    let new = rules(&h.app, "bearings", "seats").len();
+    form(h).pick = new;
     h.frames(2);
     form(h).name = name.to_owned();
 }
@@ -127,7 +127,8 @@ fn the_plugin_rules_manager_edits_rules_and_the_features_that_use_them_follow() 
     form(&mut h).active = true;
     set(&mut h, "clearance", "0.01 mm");
     set(&mut h, "fit", "press");
-    let commands = commands(&h.app, form(&mut h)).unwrap();
+    let shown = form(&mut h).clone();
+    let commands = commands(&h.app, &shown).unwrap();
     assert_eq!(
         commands,
         [(
@@ -240,7 +241,8 @@ fn a_rule_pickers_edit_rules_opens_the_manager_on_its_rule() {
     h.frames(2);
     h.step(&json!({"widget": "Edit rules…"})).unwrap();
     h.frames(4);
-    assert_eq!((form(&mut h).pick, form(&mut h).fields.is_empty()), (1, false), "the manager shows Loose");
+    assert_eq!(form(&mut h).pick, 1, "the manager shows Loose");
+    assert!(!form(&mut h).fields.is_empty());
     let picked = h.app.plugin_menu.dialog().unwrap().fields.as_ref().unwrap()[0].1.clone();
     assert_eq!(picked, Input::Text("Loose".into()), "the picker keeps its rule");
     new_rule(&mut h, "Press");
