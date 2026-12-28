@@ -2172,6 +2172,13 @@ edits, copies, renames, deletes or activates one, checking the values against th
 work headless (CLI, MCP, scripts), and an edit is one undo step with the runs it causes. A running
 plugin reads rules with `plugin.rules` when its manifest lists it in `runtime.commands`.
 
+In the app, each rule type has a manager, the one Sheet Metal Rules has: a rule or "New rule…"
+(which starts from the default rule), its name, the schema's fields drawn as the entry dialogs draw
+them (a number is an expression in its unit), Active rule and Delete rule. OK runs
+`plugin.manage_rule`. It opens from "Manage <title>…" at the end of each of the plugin's ribbon
+group menus (or of its Plugins-menu section when it declares no groups), and from "Edit rules…" at
+the bottom of a rule picker's dropdown, on the rule the picker shows.
+
 ### Per-user settings (`user-storage@0.1`)
 
 Add `"user-storage@0.1"` beside `"commands@0.2"` or `"formats@0.2"` in the manifest's
