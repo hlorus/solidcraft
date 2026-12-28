@@ -36,7 +36,7 @@ use crate::tool_form::host::{SecondaryAction, ToolActions, ToolHeader, ToolHost}
 use crate::tool_form::{Content, Field as ToolField, render};
 use crate::ui_kit;
 
-mod form_fields;
+pub(crate) mod form_fields;
 
 /// The menu row that installs a plugin.
 const INSTALL: &str = "install";
@@ -46,6 +46,8 @@ const LAST_REPORT: &str = "last_import_report";
 /// The start of a plugin command's ribbon button id: `plugin_entry:<plugin id>:<entry name>`.
 pub(crate) const RIBBON_PREFIX: &str = "plugin_entry:";
 pub(crate) const RIBBON_GROUP_PREFIX: &str = "plugin_group:";
+/// The start of a menu row that opens a plugin's rules manager: `plugin_rules:<plugin index>:<rule type>`.
+const RULES_PREFIX: &str = "plugin_rules:";
 
 /// The menu's state, and the open entry dialog.
 #[derive(Default)]
@@ -1000,7 +1002,7 @@ fn default_input(field: &Field, value: &Value) -> Option<Input> {
 }
 
 /// Controllers are evaluated first, including chains of defaults and hidden controllers.
-fn refresh_conditions(fields: &mut [(Field, Input)]) -> bool {
+pub(crate) fn refresh_conditions(fields: &mut [(Field, Input)]) -> bool {
     refresh_with_memory(fields, None)
 }
 
@@ -1402,7 +1404,7 @@ fn ribbon_group_rows(app: &SolveApp, id: &str) -> Vec<crate::ui_kit::Item> {
     }
     let Some((p, group)) = ribbon_group(app, id) else { return Vec::new() };
     let Some(plugin) = app.plugin_menu.listed.get(p) else { return Vec::new() };
-    group
+    let mut rows: Vec<crate::ui_kit::Item> = group
         .entries
         .iter()
         .filter_map(|name| {
@@ -1410,6 +1412,31 @@ fn ribbon_group_rows(app: &SolveApp, id: &str) -> Vec<crate::ui_kit::Item> {
             let mut item = crate::ui_kit::Item::action(&format!("entry:{p}:{e}"), &command_title(plugin, entry), command_icon(plugin, entry));
             item.tip = schema_text(entry, "description").map(str::to_owned);
             Some(item)
+        })
+        .collect();
+    // Each menu of the plugin ends with its rule types' managers.
+    let managers = rule_rows(app, p, plugin, RULES_ICON);
+    if !rows.is_empty() && !managers.is_empty() {
+        rows.push(crate::ui_kit::Item::sep());
+    }
+    rows.extend(managers);
+    rows
+}
+
+/// The icon of a rules manager's menu row: the built-in rules managers'.
+const RULES_ICON: &str = "sheet_rules";
+
+/// A "Manage <title>…" row per rule type `plugin` (listed at `p`) declares, each opening the
+/// type's rules manager (`dialogs_plugin_rules`).
+fn rule_rows(app: &SolveApp, p: usize, plugin: &Listed, icon: &str) -> Vec<crate::ui_kit::Item> {
+    plugin
+        .rules
+        .iter()
+        .map(|(kind, rule_type)| {
+            let label = tr!(app, "ui.plugin_rules_menu", title = rule_type.title.trim());
+            let mut item = crate::ui_kit::Item::action(&format!("{RULES_PREFIX}{p}:{kind}"), &label, icon);
+            item.tip = Some(rule_type.description.trim()).filter(|d| !d.is_empty()).map(str::to_owned);
+            item
         })
         .collect()
 }
@@ -1529,6 +1556,12 @@ pub(crate) fn rows(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
                 .filter(|(_, entry)| listed_in_menus(plugin, entry))
                 .map(|(e, entry)| row(e, entry)),
         );
+        // A plugin without ribbon groups ends its section with its rule types' managers; one
+        // with groups has them at the end of each group's ribbon menu.
+        if plugin.ribbon_groups.is_empty() && !entries.is_empty() && !plugin.rules.is_empty() {
+            entries.push(Item::sep());
+            entries.extend(rule_rows(app, p, plugin, ""));
+        }
         if entries.is_empty() {
             continue;
         }
@@ -1639,6 +1672,12 @@ pub(crate) fn choose(app: &mut SolveApp, id: &str) {
     }
     if id == LAST_REPORT {
         crate::import_report::reopen(app);
+        return;
+    }
+    if let Some((p, kind)) = id.strip_prefix(RULES_PREFIX).and_then(|rest| rest.split_once(':')) {
+        if let Some(plugin) = p.parse::<usize>().ok().and_then(|p| app.plugin_menu.listed.get(p)).map(|plugin| plugin.id.clone()) {
+            crate::dialogs_plugin_rules::open(app, &plugin, kind, None);
+        }
         return;
     }
     let mut parts = id.strip_prefix("entry:").into_iter().flat_map(|rest| rest.split(':')).map(str::parse::<usize>);
@@ -2330,7 +2369,7 @@ fn open_form_with_guard(
     Ok(())
 }
 
-fn stored_input(field: &Field, value: &Value) -> Option<Input> {
+pub(crate) fn stored_input(field: &Field, value: &Value) -> Option<Input> {
     if let Kind::Selection { names, .. } = field.kind {
         let items = value
             .as_array()?
@@ -2779,7 +2818,7 @@ pub(crate) fn stop_picking(app: &mut SolveApp, d: crate::dialogs::Dialog) {
 
 /// Copy the picks of `picker` back into the fields of its dialog, when that dialog is still open
 /// on this design. A field whose picks changed dates them to the design as it is now.
-fn keep_picks(app: &mut SolveApp, picker: &crate::dialogs::Dialog) {
+pub(crate) fn keep_picks(app: &mut SolveApp, picker: &crate::dialogs::Dialog) {
     let crate::dialogs::Kind::PluginPick { dialog: id } = picker.kind else { return };
     if let Some(panel) = app
         .plugin_menu
@@ -3675,18 +3714,33 @@ fn show_dialog(app: &mut SolveApp, ctx: &egui::Context, dialog: &mut EntryDialog
         pick_entry_file(app, &dialog.plugin, &dialog.entry, Some(dialog.id));
     }
     if let Some(key) = browse {
-        let id = dialog.id;
-        app.pick_folder("", move |app, path| {
-            if let Some(path) = path {
-                apply_browsed_folder(app, id, &key, path);
-            }
-        });
+        // A rule picker's action is its "Edit rules…": the manager of its rule type, on the rule
+        // it shows. Closed again, the picker lists the rules as they are then.
+        if let Some((kind, rule)) = rule_picker(dialog, &key) {
+            crate::dialogs_plugin_rules::open(app, &dialog.plugin.id, &kind, Some(&rule));
+        } else {
+            let id = dialog.id;
+            app.pick_folder("", move |app, path| {
+                if let Some(path) = path {
+                    apply_browsed_folder(app, id, &key, path);
+                }
+            });
+        }
     }
     let run = action == ui_kit::Action::Ok || (dialog.files_output && action == ui_kit::Action::Apply);
     if run && dialog.files_output {
         dialog.zip_target = action == ui_kit::Action::Apply;
     }
     (true, run, claim)
+}
+
+/// The rule type and the rule (empty: the active one) of `dialog`'s rule picker `key`.
+fn rule_picker(dialog: &EntryDialog, key: &str) -> Option<(String, String)> {
+    let (field, input) = dialog.fields.as_ref()?.iter().find(|(field, _)| field.key == key)?;
+    match (&field.rule, input) {
+        (Some(kind), Input::Text(rule)) => Some((kind.clone(), rule.clone())),
+        _ => None,
+    }
 }
 
 /// Resets the values to the schema's; the **Remember these options** checkbox keeps its state. A

@@ -25,6 +25,7 @@ pub(super) fn command(kind: &Kind) -> Option<&'static str> {
         Kind::UrdfExport(_) => Some("file.export"),
         Kind::SdfExport(_) => Some("file.export"),
         Kind::Package(_) => Some("file.package"),
+        Kind::PluginRules(_) => Some(crate::dialogs_plugin_rules::COMMAND),
         Kind::ViewDxf { .. } => Some("file.export_view_dxf"),
         Kind::ViewNavigator(_) => Some("view.navigator"),
         Kind::InsertDrawing(p) => Some(if p.command.ends_with("dxf") { "sketch.insert_dxf" } else { "sketch.insert_svg" }),
@@ -2273,6 +2274,7 @@ fn additional_rows(app: &mut SolveApp, d: &mut Dialog, host: &mut impl ToolBody)
         }
         Kind::Sheet(k) => enter |= crate::dialogs_sheet::rows(app, host, k, &mut d.inputs, &d.extra),
         Kind::Plastic(k) => enter |= crate::dialogs_plastic::rows(app, host, k, &d.inputs),
+        Kind::PluginRules(k) => enter |= crate::dialogs_plugin_rules::rows(app, host, k),
         Kind::Frame(_) => enter |= crate::dialogs_frame::rows(app, host, d),
         Kind::EndCap(k) => enter |= crate::dialogs_end_cap::rows(app, host, k, &d.inputs),
         Kind::EndPlate(k) => enter |= crate::dialogs_end_plate::rows(app, host, k, &mut d.inputs, &mut d.extra, &mut d.drag_undo),

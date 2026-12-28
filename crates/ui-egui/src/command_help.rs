@@ -191,6 +191,7 @@ pub const DOCUMENTED: &[&str] = &[
     "plastic.manage_rules",
     "plastic.rest",
     "plastic.snap_fit",
+    "plugin.manage_rule",
     "pointcloud.insert",
     "pulley.insert",
     "scan.align",

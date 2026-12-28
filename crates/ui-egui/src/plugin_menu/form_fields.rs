@@ -46,7 +46,7 @@ pub(super) fn field_row(app: &SolveApp, ui: &mut egui::Ui, plugin: &Listed, fiel
     desktop_fields(ui, |host| describe_field(app, host, plugin, field, input, images))
 }
 
-pub(super) fn describe_field(
+pub(crate) fn describe_field(
     app: &SolveApp,
     host: &mut impl ToolBody,
     plugin: &Listed,
@@ -206,7 +206,8 @@ pub(super) fn describe_field(
         }
         // A rule picker: the active rule, or one of the design's rules of its type by name. Empty
         // sends nothing, and the run gets the active rule. A name the design no longer has stays
-        // shown until another is chosen.
+        // shown until another is chosen. "Edit rules…" last opens the type's rules manager on the
+        // rule shown (reported as the field's action, as Browse is), and keeps the value.
         (Kind::Text { .. }, Input::Text(text)) if field.rule.is_some() => {
             let set = field.rule.as_deref().and_then(|kind| app.session.doc.rule_set(&plugin.id, kind));
             let active = tr!(app, "ui.plugin_rule_active");
@@ -219,10 +220,12 @@ pub(super) fn describe_field(
             if !options.iter().any(|(value, _)| value == text) {
                 options.push((text.clone(), text.clone()));
             }
-            let labels: Vec<&str> = options.iter().map(|(_, title)| title.as_str()).collect();
+            let mut labels: Vec<&str> = options.iter().map(|(_, title)| title.as_str()).collect();
+            labels.push(tr!(app, "ui.plugin_rule_edit"));
             let original = options.iter().position(|(value, _)| value == text).unwrap_or(0);
             let mut index = original;
             show(host, &target, field, Row::choice(&id, &label, &mut index, &labels));
+            browse = index == options.len();
             match options.get(index) {
                 Some((value, _)) if index != original => {
                     *text = value.clone();

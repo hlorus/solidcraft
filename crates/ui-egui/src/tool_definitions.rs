@@ -178,6 +178,7 @@ pub(super) fn fields(d: &mut Dialog) -> Option<Vec<Field<'_>>> {
         | Kind::ShaftSpline { .. }
         | Kind::InsertDesign { .. }
         | Kind::Plastic { .. }
+        | Kind::PluginRules(_)
         | Kind::Frame { .. }
         | Kind::EndCap { .. }
         | Kind::EndPlate { .. }

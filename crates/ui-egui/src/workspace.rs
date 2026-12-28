@@ -1777,6 +1777,7 @@ mod tests {
             entries: runtime.entries,
             panel_entries: Default::default(),
             ribbon_groups: Vec::new(),
+            rules: Default::default(),
             images: Default::default(),
             declarations: runtime.ui.unwrap(),
             swatches: Default::default(),
