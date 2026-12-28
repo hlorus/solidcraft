@@ -704,6 +704,10 @@ fn footprint_exits(s: &Session, doc: &Document, target: &str, start: Vec3, dir: 
                     _ => continue,
                 }
             };
+            // a line along one of the target's side faces finds no thickness there: not read
+            if !inside(s, doc, target, p) {
+                continue;
+            }
             let t = (p - o).dot(dir);
             let ahead = t + leave(s, doc, target, p, dir) - length;
             let back = leave(s, doc, target, p, -dir) - t;
