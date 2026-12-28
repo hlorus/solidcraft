@@ -681,6 +681,38 @@ fn reaches(s: &Session, doc: &Document, target: &str, start: Vec3, dir: Vec3, le
     })
 }
 
+/// How far the way out of `target` is, beyond a sink's end and before its start, for a sink
+/// `radius` about the axis from `start` along `dir` (a unit vector) for `length` whose axis misses
+/// the target: on lines along the axis across the sink's footprint that meet the target within its
+/// span, the nearest face each way. `None` when no such line meets it.
+fn footprint_exits(s: &Session, doc: &Document, target: &str, start: Vec3, dir: Vec3, length: f64, radius: f64) -> Option<(f64, f64)> {
+    const RINGS: [f64; 7] = [0.25, 0.5, 0.75, 0.9, 0.96, 0.99, 0.999];
+    const AROUND: usize = 48;
+    const IN: f64 = 1e-4;
+    let (u, v) = across(dir);
+    let mut exits: Option<(f64, f64)> = None;
+    for ring in RINGS {
+        for k in 0..AROUND {
+            let angle = std::f64::consts::TAU * k as f64 / AROUND as f64;
+            let o = start + (u * angle.cos() + v * angle.sin()) * (radius * ring);
+            // a point of the line in the material, within the span
+            let p = if inside(s, doc, target, o) {
+                o
+            } else {
+                match entry(s, doc, target, o, dir) {
+                    Ok(q) if q.dist(o) <= length + 1e-9 => q + dir * IN,
+                    _ => continue,
+                }
+            };
+            let t = (p - o).dot(dir);
+            let ahead = t + leave(s, doc, target, p, dir) - length;
+            let back = leave(s, doc, target, p, -dir) - t;
+            exits = Some(exits.map_or((ahead, back), |(a, b)| (a.min(ahead), b.min(back))));
+        }
+    }
+    exits
+}
+
 /// Where to read a target about an axis `dir` for an imprint `radius` wide: on the axis first, then
 /// on rings of lines beside it within the imprint, should a hole already there have opened the
 /// axis. A ring counts only when every line of it finds the target, which then closes round the
@@ -816,7 +848,17 @@ fn drill(s: &mut Session, specs: &[Value], interface: &str) -> Result<(Vec<u64>,
                 };
                 let beside = ring_offsets(dir, radius).into_iter().find(|ring| ring.iter().all(|o| meets_at(*o))).map(|ring| ring[0]);
                 let Some(o) = beside else {
+                    // Its axis misses the target, its side reaches into it: it opens out of the faces
+                    // its footprint finds, from its start (or, the other way, its end) across all of
+                    // it, as deep as no part is. A step in those faces is opened at each height.
                     if reached(s) {
+                        if let Some((ahead, back)) = footprint_exits(s, &doc, target, start, dir, length, radius) {
+                            let forward = (ahead < back) != (spec["flip"].as_bool() == Some(true));
+                            let (at, way) = if forward { (start - dir * SPAN_RUN_IN, dir) } else { (end + dir * SPAN_RUN_IN, -dir) };
+                            hole["position"] = json!([tidy(at.x), tidy(at.y), tidy(at.z)]);
+                            hole["direction"] = json!([tidy(way.x), tidy(way.y), tidy(way.z)]);
+                            hole["depth"] = json!(format!("{OPEN_DEPTH} mm"));
+                        }
                         holes.push((imprint.to_owned(), target.to_owned(), hole, false));
                     } else if open_round(s) {
                         taken.push([imprint.to_owned(), target.to_owned()]);
