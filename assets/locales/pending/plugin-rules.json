@@ -1,8 +1,30 @@
 {
   "en": {
-    "ui.plugin_rule_active": "Active rule"
+    "cmd.plugin_manage_rule": "Manage Plugin Rule",
+    "help.plugin.manage_rule": "Creates, edits, activates and deletes the named rules of a plugin's rule type, the settings its features share. Use it to change a value once for every feature that uses the rule: they run again with it.",
+    "ui.plugin_rule_active": "Active rule",
+    "ui.plugin_rule_edit": "Edit rules…",
+    "ui.plugin_rules_gone": "The plugin no longer declares this rule type",
+    "ui.plugin_rules_manage": "Manage {title}",
+    "ui.plugin_rules_menu": "Manage {title}…",
+    "ui.plugin_rules_title": "MANAGE RULES"
   },
   "de": {
-    "ui.plugin_rule_active": "Aktive Regel"
+    "cmd.plugin_manage_rule": "Plugin-Regel verwalten",
+    "help.plugin.manage_rule": "Erstellt, bearbeitet, aktiviert und löscht die benannten Regeln eines Regeltyps eines Plugins, die Einstellungen, die seine Elemente teilen. Damit ändern Sie einen Wert einmal für alle Elemente, die die Regel verwenden: Sie werden damit neu berechnet.",
+    "ui.plugin_rule_active": "Aktive Regel",
+    "ui.plugin_rule_edit": "Regeln bearbeiten…",
+    "ui.plugin_rules_gone": "Das Plugin deklariert diesen Regeltyp nicht mehr",
+    "ui.plugin_rules_manage": "{title} verwalten",
+    "ui.plugin_rules_menu": "{title} verwalten…",
+    "ui.plugin_rules_title": "REGELN VERWALTEN"
+  },
+  "ja": {
+    "cmd.plugin_manage_rule": "プラグイン ルールを管理",
+    "help.plugin.manage_rule": "プラグインのルール タイプの名前付きルール (フィーチャーが共有する設定) を作成、編集、アクティブ化、削除します。ルールを使うすべてのフィーチャーの値を一度に変更するときに使います。フィーチャーはその値で再実行されます。"
+  },
+  "zh": {
+    "cmd.plugin_manage_rule": "管理插件规则",
+    "help.plugin.manage_rule": "创建、编辑、激活和删除插件规则类型的命名规则，即其特征共享的设置。用它一次更改所有使用该规则的特征的值：这些特征会用新值重新运行。"
   }
 }

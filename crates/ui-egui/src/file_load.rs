@@ -3395,6 +3395,7 @@ mod tests {
                 entries: vec![entry],
                 declarations: Default::default(),
                 ribbon_groups: Vec::new(),
+                rules: Default::default(),
                 panel_entries: Default::default(),
                 images: Default::default(),
                 swatches: Default::default(),

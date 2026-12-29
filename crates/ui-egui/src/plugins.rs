@@ -92,6 +92,9 @@ pub struct Plugin {
     pub groups: std::collections::BTreeSet<String>,
     pub entries: Vec<solidcraft_engine::plugin::Entry>,
     pub ribbon_groups: Vec<solidcraft_engine::plugin::RibbonGroup>,
+    /// Its rule types (`runtime.rules`), each managed in the design by its own manager
+    /// (`dialogs_plugin_rules`).
+    pub rules: std::collections::BTreeMap<String, craft_plugin::rules::RuleType>,
     /// The entries a docked panel of its `runtime.ui` runs (buttons, form changes, list and table
     /// picks). The Plugins menu and the Model tab's Plugins group leave these out unless the entry
     /// also declares a `menu` or `ribbon` slot (#22060).
@@ -188,6 +191,7 @@ fn check(m: Manifest, folder: &str) -> Result<Plugin, String> {
         groups: Default::default(),
         entries: Vec::new(),
         ribbon_groups: Vec::new(),
+        rules: Default::default(),
         panel_entries: Default::default(),
         images: Default::default(),
         declarations: Default::default(),
@@ -308,6 +312,7 @@ fn read_plugin(dir: &Path, folder: &str) -> Result<(Plugin, bool), String> {
         plugin.panel_entries = runtime.ui.as_ref().map(panel_entries).unwrap_or_default();
         plugin.entries = runtime.entries;
         plugin.ribbon_groups = runtime.ribbon_groups;
+        plugin.rules = runtime.rules;
         plugin.groups = runtime.permissions.command_groups;
     }
     plugin.images = crate::plugin_images::load_with_groups(dir, &plugin.id, &plugin.entries, &plugin.ribbon_groups);
@@ -2646,6 +2651,7 @@ mod tests {
             groups: Default::default(),
             entries: Vec::new(),
             ribbon_groups: Vec::new(),
+            rules: Default::default(),
             panel_entries: Default::default(),
             images: Default::default(),
             declarations: Default::default(),
