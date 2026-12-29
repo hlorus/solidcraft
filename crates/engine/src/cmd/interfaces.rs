@@ -704,13 +704,15 @@ fn footprint_exits(s: &Session, doc: &Document, target: &str, start: Vec3, dir: 
                     _ => continue,
                 }
             };
-            // a line along one of the target's side faces finds no thickness there: not read
-            if !inside(s, doc, target, p) {
+            // A line in one of the target's side faces finds a face there at once, one way or the
+            // other: no thickness to read, so not read.
+            let (up, down) = (leave(s, doc, target, p, dir), leave(s, doc, target, p, -dir));
+            if !inside(s, doc, target, p) || up < IN / 2.0 || down < IN / 2.0 {
                 continue;
             }
             let t = (p - o).dot(dir);
-            let ahead = t + leave(s, doc, target, p, dir) - length;
-            let back = leave(s, doc, target, p, -dir) - t;
+            let ahead = t + up - length;
+            let back = down - t;
             exits = Some(exits.map_or((ahead, back), |(a, b)| (a.min(ahead), b.min(back))));
         }
     }
