@@ -215,8 +215,8 @@ fn a_room_is_cut_where_it_meets_its_targets_and_not_into_one_it_doesnt_reach() {
 }
 
 /// A room whose axis misses a target it still reaches into with its side cuts its exact span
-/// there (an open one too: along its axis the target has no face to open out by); a target beside
-/// it that it doesn't reach is left alone.
+/// there; an open one opens out of the faces its footprint finds there. A target beside it that it
+/// doesn't reach is left alone.
 #[test]
 fn a_room_cuts_a_target_beside_its_axis_that_it_reaches_into() {
     let mut s = Session::default();
@@ -240,7 +240,8 @@ fn a_room_cuts_a_target_beside_its_axis_that_it_reaches_into() {
     // (each cut starts a run-in of 0.1 µm before the room's start)
     let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-3, "{a} != {b}");
     close(volume(&s, "Side"), 40.0 - segment * 0.6);
-    close(volume(&s, "Shelf"), 40.0 - segment * 0.4);
+    // "High" (2.2 to 2.6 mm, open) out of the shelf's nearer face, its underside at 2 mm
+    close(volume(&s, "Shelf"), 40.0 - segment * 0.6);
     near(volume(&s, "Far"), 12.0);
     assert_eq!(row(&s).features.len(), 2, "a hole into each target it reaches");
 }
@@ -682,6 +683,66 @@ fn an_open_sink_opens_out_to_the_face_round_a_hole_already_on_its_axis() {
     about(bored_plate(&mut s, true, recess), pi * 25.0 * 2.0 - pi * 0.16 * 2.0);
     run(&mut s, "interface.place", json!({"part": "Part", "interface": "Iface", "targets": ["Plate"]}));
     about(volume(&s, "Plate"), pi * 25.0 * 2.0 - pi * 0.16 * 2.0 - pi * (9.0 - 0.16) * 1.2);
+}
+
+/// The area two circles of radius `r` share, their centres `d` apart.
+fn lens(r: f64, d: f64) -> f64 {
+    2.0 * r * r * (d / (2.0 * r)).acos() - d / 2.0 * (4.0 * r * r - d * d).sqrt()
+}
+
+/// The part of a circle of radius `r` beyond a chord `a` from its centre.
+fn segment(r: f64, a: f64) -> f64 {
+    r * r * (a / r).acos() - a * (r * r - a * a).sqrt()
+}
+
+/// A 10 mm open recess from 1.2 to 1.4 mm on the z axis, flipped or not, placed into "Plate"
+/// (made by `target` first); the plate's volume before and after.
+fn recess_into(s: &mut Session, flip: bool, target: impl FnOnce(&mut Session)) -> (f64, f64) {
+    target(s);
+    let before = volume(s, "Plate");
+    run(s, "component.create", json!({"name": "B"}));
+    run(s, "solid.box", json!({"length": 1, "width": 1, "height": 1, "corner": [20, 20, 0]}));
+    run(s, "component.activate", json!({"component": "root"}));
+    let recess = json!([{"name": "Recess", "kind": "sink", "start": "1.2 mm", "end": "1.4 mm", "open": true, "flip": flip,
+                         "hole": {"diameter": "10 mm", "type": "simple"}}]);
+    run(s, "interface.define", json!({"name": "Room", "component": "B", "imprints": recess}));
+    run(s, "interface.place", json!({"part": "B", "interface": "Room", "targets": ["Plate"]}));
+    (before, volume(s, "Plate"))
+}
+
+fn disc_at(x: f64) -> impl FnOnce(&mut Session) {
+    move |s: &mut Session| {
+        run(s, "solid.cylinder", json!({"diameter": 10, "height": 2, "base": [x, 0, 0], "axis": "Z", "body_name": "Plate"}));
+    }
+}
+
+#[test]
+fn an_open_sink_whose_axis_misses_its_target_opens_out_of_the_faces_its_footprint_finds() {
+    let pi = std::f64::consts::PI;
+    // On the axis: from 1.2 mm out to the top at 2 mm.
+    let (before, after) = recess_into(&mut Session::default(), false, disc_at(0.0));
+    about(after, before - pi * 25.0 * 0.8);
+    // The axis 7 mm off the disc, the sink's circle over it from x 2 to 5: out to the top over
+    // what they share, not a closed slot from 1.2 to 1.4 mm.
+    let shared = lens(5.0, 7.0);
+    let (before, after) = recess_into(&mut Session::default(), false, disc_at(7.0));
+    about(after, before - shared * 0.8);
+    // Flipped: out to the bottom.
+    let (before, after) = recess_into(&mut Session::default(), true, disc_at(7.0));
+    about(after, before - shared * 1.4);
+}
+
+#[test]
+fn an_open_sink_beside_its_target_opens_to_each_height_of_a_step_in_it() {
+    // A block from x 2 to 12, 2 mm high, with a step up to 3 mm from x 2 to 3.5: the sink's circle
+    // covers x 2 to 5 of it, both heights.
+    let stepped = |s: &mut Session| {
+        run(s, "solid.box", json!({"length": 10, "width": 12, "height": 2, "corner": [2, -6, 0], "body_name": "Plate"}));
+        run(s, "solid.box", json!({"length": 1.5, "width": 12, "height": 1, "corner": [2, -6, 2], "operation": "join", "targets": ["Plate"]}));
+    };
+    let (before, after) = recess_into(&mut Session::default(), false, stepped);
+    about(before, 10.0 * 12.0 * 2.0 + 1.5 * 12.0);
+    about(after, before - segment(5.0, 2.0) * 0.8 - (segment(5.0, 2.0) - segment(5.0, 3.5)) * 1.0);
 }
 
 #[test]

@@ -2079,6 +2079,12 @@ axis within their own diameter instead, when the target closes round the axis th
 still opens out to the plate's face, and the chamfer still starts on it. A target beside the
 axis, met by only part of such a ring, is not read this way.
 
+**An open sink beside its target.** An open sink whose axis misses its target but whose side
+reaches into it opens out of the faces its footprint finds there: the target is read on lines
+along the axis across the sink's circle, the nearer way out (the farther with `flip`) is the
+nearest face those lines find, and the sink is cut from its start (or end) out across its whole
+footprint. A target with a step under the sink is opened to each height.
+
 ## Exporters
 
 An exporter writes the open design as a file of another format. It is an export slot in the sense
