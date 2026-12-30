@@ -129,6 +129,8 @@ pub const DOCUMENTED: &[&str] = &[
     "inspect.surface_types",
     "inspect.thickness",
     "inspect.zebra",
+    "interface.define",
+    "interface.place",
     "joint.as_built",
     "joint.cam",
     "joint.create",

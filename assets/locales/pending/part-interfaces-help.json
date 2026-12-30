@@ -1,0 +1,14 @@
+{
+  "de": {
+    "help.interface.define": "Legt eine Schnittstelle an einem Teil fest: einen Punkt und eine Achse sowie die Bohrungen, Sitze, Senkungen und Sperrbereiche, die die Teile dort brauchen, an die es gesetzt wird. Einmal je Teil verwenden; Schnittstelle platzieren bohrt sie dann.",
+    "help.interface.place": "Setzt die Schnittstelle eines Teils an die gewählten Körper und bohrt ihre Bohrungen in sie. Die Bohrungen folgen, wenn sich das Teil bewegt oder sich die Werte der Schnittstelle ändern."
+  },
+  "ja": {
+    "help.interface.define": "部品にインターフェースを定義します。点と軸、およびそこに取り付ける部品が必要とする穴、座、沈め、キープアウトです。部品ごとに一度使い、その後インターフェースの配置で穴をあけます。",
+    "help.interface.place": "部品のインターフェースを選択したボディに当て、その穴をボディにあけます。部品が動いたりインターフェースの値が変わったりすると、穴も追従します。"
+  },
+  "zh": {
+    "help.interface.define": "在零件上定义接口：一个点和一条轴，以及与其配合的零件在该处所需的孔、座、沉槽和禁入区。每个零件使用一次；之后用放置接口钻出这些孔。",
+    "help.interface.place": "将零件的接口放到所选实体上，并在这些实体上钻出接口的孔。零件移动或接口的数值改变时，孔会随之更新。"
+  }
+}
