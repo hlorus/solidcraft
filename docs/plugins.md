@@ -2173,8 +2173,9 @@ work headless (CLI, MCP, scripts), and an edit is one undo step with the runs it
 plugin reads rules with `plugin.rules` when its manifest lists it in `runtime.commands`.
 
 In the app, each rule type has a table, as Configurations has: a row per rule with a mark for the
-active rule, its name (edited in place), then a column per schema field in schema order, headed by
-the field's title and unit. A cell edits as the entry dialogs edit the field (a number is an
+active rule, its name (edited in place), then a column per schema field, headed by the field's title
+and unit, in the order the entry dialogs list fields by default (required fields first, then by
+key; a rule schema's declared order isn't kept). A cell edits as the entry dialogs edit the field (a number is an
 expression in its unit, a choice a dropdown, a boolean a check box); a field shown only under a
 condition is greyed out in the rows where the condition doesn't hold, and an invalid cell is red with
 the reason on hover. New rule starts from the default rule, Copy from the row's rule; Delete refuses

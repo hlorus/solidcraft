@@ -116,9 +116,13 @@ fn moved(h: &mut Harness, act: impl FnOnce(&mut Harness)) -> u64 {
 }
 
 fn ok(h: &mut Harness) {
+    let shown = form(h).clone();
+    let sent = commands(&h.app, &shown);
+    let buttons = h.widgets("OK");
     h.step(&json!({"widget": "OK"})).unwrap();
     h.frames(4);
-    assert!(h.app.dialog.is_none(), "OK closes the table");
+    let error = h.app.dialog.as_ref().and_then(|d| d.error.clone());
+    assert!(h.app.dialog.is_none(), "OK closes the table: OK at {buttons:?}, commands {sent:?}, error {error:?}");
 }
 
 /// One undo takes the whole OK back, rules and features both, and redo makes it again.
@@ -140,7 +144,7 @@ fn value(h: &Harness, rule: &str, key: &str) -> Option<Value> {
     h.app.session.doc.rule_set("fasteners", "fasteners")?.rule(Some(rule))?.values.get(key).cloned()
 }
 
-/// A row per rule, a column per schema field in schema order headed by its title and unit; the
+/// A row per rule, a column per schema field in the plugin dialog's order headed by its title and unit; the
 /// countersink angle is greyed out in the rows that have no countersink, and the active rule is
 /// marked.
 #[test]
@@ -152,7 +156,8 @@ fn the_rules_table_has_a_row_per_rule_and_a_column_per_field() {
     manage(&mut h, None);
     assert_eq!(form(&mut h).title, "Fasteners");
     assert_eq!(names(&mut h), ["Standard", "Tight", "Loose"]);
-    assert_eq!(form(&mut h).columns, ["clearance", "head_gap", "countersink", "countersink_angle"]);
+    // The order the plugin's dialog shows a rule's fields in: required first, then by key.
+    assert_eq!(form(&mut h).columns, ["clearance", "countersink", "countersink_angle", "head_gap"]);
     for heading in ["Active", "Name", "Clearance (mm)", "Head gap (mm)", "Countersink", "Countersink angle (°)"] {
         assert!(crate::scenario::rect_of(&format!("dialog:column:plugin_rules_table:{heading}")).is_some(), "{heading} heads a column");
     }
@@ -312,31 +317,33 @@ fn the_features_that_use_a_rule_follow_it_and_a_rule_in_use_is_not_deleted() {
     undoes(&mut h, &before);
 
     // 2. A rule only Fastener A names: editing it runs only Fastener A again.
+    h.app.run(COMMAND, json!({"plugin": "fasteners", "type": "fasteners", "name": "Press", "values": {"clearance": "0.01 mm"}})).unwrap();
     let one = moved(&mut h, |h| {
-        h.app.run("plugin.feature", json!({"plugin": "fasteners", "entry": "fasten", "params": {"rule": "Standard"}, "replace": a})).unwrap();
+        h.app.run("plugin.feature", json!({"plugin": "fasteners", "entry": "fasten", "params": {"rule": "Press"}, "replace": a})).unwrap();
     });
     assert!(one > 0 && one < both, "one feature is less than two: {one} of {both}");
     manage(&mut h, None);
-    set(&mut h, "Standard", "head_gap", "0.6 mm");
+    set(&mut h, "Press", "head_gap", "0.6 mm");
     assert_eq!(moved(&mut h, ok), one, "only Fastener A ran again");
     let parameter = h.app.session.doc.param_values().0.get("fasteners_fasteners_clearance").map(|v| v.v);
     assert!(parameter.is_some_and(|v| (v - 0.05).abs() < 1e-9), "the active rule's numbers are parameters: {parameter:?}");
 
-    // 3. Deleting Standard, which Fastener A names, is refused with what the command says.
+    // 3. Deleting Press, which Fastener A names, is refused with what the command says. (A
+    // feature naming the plugin's default rule would take the plugin's values without it.)
     manage(&mut h, None);
-    let at = row(&mut h, "Standard");
+    let at = row(&mut h, "Press");
     click(&mut h, &format!("plugin_rules:delete:{at}"));
-    assert_eq!(names(&mut h), ["Standard", "Snug"], "the row stays");
+    assert_eq!(names(&mut h), ["Standard", "Snug", "Press"], "the row stays");
     assert!(form(&mut h).deleted.is_empty());
     let notes = form(&mut h).notes.clone();
-    assert!(notes.iter().any(|n| n.contains("Fastener A") && n.contains("Standard")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("Fastener A") && n.contains("Press")), "{notes:?}");
     // Snug, which only the active rule's users follow, can go: they take Standard then.
     let at = row(&mut h, "Snug");
     click(&mut h, &format!("plugin_rules:delete:{at}"));
-    assert_eq!(names(&mut h), ["Standard"]);
+    assert_eq!(names(&mut h), ["Standard", "Press"]);
     assert_eq!(form(&mut h).active, Some(0), "the active mark moves to a rule that stays");
     ok(&mut h);
-    assert_eq!(rules_now(&h), ["Standard"]);
+    assert_eq!(rules_now(&h), ["Standard", "Press"]);
     assert_eq!(h.app.session.doc.plugin_run(b).unwrap().error, None);
 }
 

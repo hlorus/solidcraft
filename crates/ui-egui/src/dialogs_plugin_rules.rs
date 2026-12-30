@@ -1,6 +1,6 @@
 //! Manage <rule type>: the rules of a plugin's rule type (`runtime.rules`) as a table, as the
 //! Configurations card shows configurations. A row per rule: the active mark, its name (edited in
-//! place), then a column per field of the rule type's schema, in schema order, each cell edited as
+//! place), then a column per field of the rule type's schema, in the plugin dialog's order, each cell edited as
 //! the plugin's dialog edits the field (a number as an expression of the design's parameters, in
 //! its unit; a choice as a dropdown; a boolean as a check box). A field the schema shows only under
 //! a condition is greyed out in the rows where the condition doesn't hold.
@@ -36,7 +36,7 @@ pub struct PluginRules {
     pub kind: String,
     /// The rule type's title, as the plugin gives it.
     pub title: String,
-    /// The table's field columns: the schema fields a cell can edit, in schema order.
+    /// The table's field columns: the schema fields a cell can edit, in the plugin dialog's order.
     pub(crate) columns: Vec<String>,
     pub(crate) rows: Vec<Row>,
     /// The row marked active.
