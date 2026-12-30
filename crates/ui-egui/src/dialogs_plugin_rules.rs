@@ -151,7 +151,7 @@ fn load(doc: &Document, schema: &Value, values: &Map<String, Value>) -> Vec<(Sch
             // A plain number is shown with its unit, as `plugin.manage_rule` reads it.
             *input = Input::Typed(match value_kind(field) {
                 ValueKind::Length if !text.is_empty() => crate::length_input::stored(doc, &text),
-                ValueKind::Angle if solidcraft_engine::doc::expr::is_literal(&text) => format!("{} deg", text.trim()),
+                ValueKind::Angle if text.trim().parse::<f64>().is_ok() => format!("{} deg", text.trim()),
                 _ => text,
             });
         } else if let Some(stored) = value.and_then(|v| crate::plugin_menu::stored_input(field, v)) {
