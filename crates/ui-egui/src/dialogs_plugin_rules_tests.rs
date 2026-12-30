@@ -1,14 +1,15 @@
-//! The rules manager of a plugin's rule type, on a neutral plugin: "Bearings", whose rule type
-//! "Bearing seats" has a clearance length and a fit choice, and whose entry `seat` (each run adds
-//! a box) picks one with a rule picker.
+//! The rules table of a plugin's rule type, on a neutral plugin: "Fasteners", whose rule type
+//! "Fasteners" has a clearance and a head gap (mm), a countersink check and a countersink angle
+//! (degrees, shown only while countersink is ticked), and whose entry `fasten` (each run adds a
+//! box) picks one with a rule picker.
 use super::*;
 use crate::scenario::Harness;
 use std::sync::Arc;
 
-/// The bearings plugin, installed in `h`'s session and listed. Each `seat` run adds a 1 mm box,
-/// whatever its rule: the manager is about which features run again, not what they make.
-fn bearings(h: &mut Harness) {
-    let src = h.dir.join("bearings-src");
+/// The fasteners plugin, installed in `h`'s session and listed. Each `fasten` run adds a 1 mm box,
+/// whatever its rule: the table is about which features run again, not what they make.
+fn fasteners(h: &mut Harness) {
+    let src = h.dir.join("fasteners-src");
     std::fs::create_dir_all(&src).unwrap();
     let (name, version) = solidcraft_engine::plugin::API.rsplit_once('@').unwrap();
     let wat = include_str!("plugin_menu_fixture.wat").replace("PLUGIN_PACKAGE", name).replace("PLUGIN_VERSION", version);
@@ -20,16 +21,19 @@ fn bearings(h: &mut Harness) {
         &format!("{data}    (data (i32.const 1024) \"{}\")\n", args.replace('"', "\\22")),
         1,
     );
-    let manifest = json!({"id":"bearings","name":"Bearings","version":"0.1.0","capabilities":["commands@0.1"],"runtime":{
+    let manifest = json!({"id":"fasteners","name":"Fasteners","version":"0.1.0","capabilities":["commands@0.1"],"runtime":{
         "module":"plugin.wasm","commands":["solid.box"],"limits":{"fuel":10_000_000,"memory_mib":2,"deadline_ms":5000},
-        "entries":[{"name":"seat","effect":"edit","input_schema":{"type":"object","properties":{
-            "rule":{"type":"string","title":"Rule","x-solidcraft-rule":"seats"}}},"slots":[{"kind":"menu","name":"Seat"}]}],
-        "rules":{"seats":{"title":"Bearing seats","schema":{"type":"object","properties":{
-            "clearance":{"type":"number","title":"Clearance","unit":"mm","minimum":0,"default":0.02},
-            "fit":{"type":"string","title":"Fit","enum":["sliding","press"],"default":"sliding"}}},
-            "default_rule":{"name":"Normal"}}}}});
+        "entries":[{"name":"fasten","effect":"edit","input_schema":{"type":"object","properties":{
+            "rule":{"type":"string","title":"Rule","x-solidcraft-rule":"fasteners"}}},"slots":[{"kind":"menu","name":"Fasten"}]}],
+        "rules":{"fasteners":{"title":"Fasteners","schema":{"type":"object","properties":{
+            "clearance":{"type":"number","title":"Clearance","unit":"mm","minimum":0,"default":0.2},
+            "head_gap":{"type":"number","title":"Head gap","unit":"mm","minimum":0,"default":0.5},
+            "countersink":{"type":"boolean","title":"Countersink","default":false},
+            "countersink_angle":{"type":"number","title":"Countersink angle","unit":"deg","minimum":60,"maximum":120,"default":90,
+                "x-solidcraft-visible-when":{"field":"countersink","eq":true}}}},
+            "default_rule":{"name":"Standard"}}}}});
     let wasm = wat::parse_str(&wat).unwrap();
-    let zip = src.join("bearings.zip");
+    let zip = src.join("fasteners.zip");
     std::fs::write(&zip, solidcraft_io::safe_zip::write(&[("plugin.json", manifest.to_string().as_bytes()), ("plugin.wasm", &wasm)]).unwrap())
         .unwrap();
     h.app.session.plugin_state.plugins_dir = Some(h.dir.join("plugins"));
@@ -37,42 +41,71 @@ fn bearings(h: &mut Harness) {
     crate::plugin_menu::refresh(&mut h.app);
 }
 
-/// A `seat` feature named `name`, picking the rule `rule` (empty: the active one).
-fn seat(h: &mut Harness, name: &str, rule: &str) -> u64 {
+/// The design's rules Standard, Tight (countersunk) and Loose, Standard active.
+fn three_rules(h: &mut Harness) {
+    for (name, values) in [
+        ("Standard", json!({})),
+        ("Tight", json!({"clearance": "0.1 mm", "countersink": true, "countersink_angle": "82 deg"})),
+        ("Loose", json!({"clearance": "0.4 mm"})),
+    ] {
+        h.app.run(COMMAND, json!({"plugin": "fasteners", "type": "fasteners", "name": name, "values": values})).unwrap();
+    }
+    h.app.run(COMMAND, json!({"plugin": "fasteners", "type": "fasteners", "name": "Standard", "active": true})).unwrap();
+}
+
+/// A `fasten` feature named `name`, picking the rule `rule` (empty: the active one).
+fn fasten(h: &mut Harness, name: &str, rule: &str) -> u64 {
     let params = if rule.is_empty() { json!({}) } else { json!({"rule": rule}) };
-    let made = h.app.run("plugin.feature", json!({"plugin": "bearings", "entry": "seat", "params": params, "name": name})).unwrap();
+    let made = h.app.run("plugin.feature", json!({"plugin": "fasteners", "entry": "fasten", "params": params, "name": name})).unwrap();
     made["feature"].as_u64().unwrap()
 }
 
 fn form(h: &mut Harness) -> &mut PluginRules {
     match h.app.dialog.as_mut().map(|d| &mut d.kind) {
         Some(Kind::PluginRules(k)) => &mut **k,
-        other => panic!("the rules manager is open: {other:?}"),
+        other => panic!("the rules table is open: {other:?}"),
     }
 }
 
-/// Type `value` into the manager's field `key`: a number's expression, or a choice's value.
-fn set(h: &mut Harness, key: &str, value: &str) {
-    let (field, input) = form(h).fields.iter_mut().find(|(field, _)| field.key == key).unwrap_or_else(|| panic!("no field {key}"));
-    match (&field.kind, input) {
-        (_, Input::Typed(text)) => *text = value.to_owned(),
-        (SchemaKind::Choice { values, .. }, Input::Choice(chosen)) => *chosen = values.iter().position(|v| v == value),
-        other => panic!("{key}: {other:?}"),
-    }
-}
-
-/// Open the manager on the rule `rule` (none: the active one), shown and loaded.
+/// Open the table, marking the rule `rule`.
 fn manage(h: &mut Harness, rule: Option<&str>) {
-    open(&mut h.app, "bearings", "seats", rule);
+    open(&mut h.app, "fasteners", "fasteners", rule);
     h.frames(4);
 }
 
-/// Choose "New rule…" named `name`.
-fn new_rule(h: &mut Harness, name: &str) {
-    let new = rules(&h.app, "bearings", "seats").len();
-    form(h).pick = new;
+fn row(h: &mut Harness, name: &str) -> usize {
+    form(h).rows.iter().position(|r| r.name == name).unwrap_or_else(|| panic!("no row {name}"))
+}
+
+fn names(h: &mut Harness) -> Vec<String> {
+    form(h).rows.iter().map(|r| r.name.clone()).collect()
+}
+
+/// Type `value` into the cell of rule `rule`'s field `key`: a number's expression, a choice's
+/// value or a check box's `true`/`false`.
+fn set(h: &mut Harness, rule: &str, key: &str, value: &str) {
+    let at = row(h, rule);
+    let (field, input) = form(h).rows[at].fields.iter_mut().find(|(field, _)| field.key == key).unwrap_or_else(|| panic!("no field {key}"));
+    match (&field.kind, input) {
+        (_, Input::Typed(text)) => *text = value.to_owned(),
+        (SchemaKind::Boolean, Input::Boolean(on)) => *on = value == "true",
+        (SchemaKind::Choice { values, .. }, Input::Choice(chosen)) => *chosen = values.iter().position(|v| v == value),
+        other => panic!("{key}: {other:?}"),
+    }
     h.frames(2);
-    form(h).name = name.to_owned();
+}
+
+/// Whether the cell of rule `rule`'s field `key` can be edited in its row.
+fn live(h: &mut Harness, rule: &str, key: &str) -> bool {
+    let at = row(h, rule);
+    let (field, _) = form(h).rows[at].fields.iter().find(|(field, _)| field.key == key).unwrap();
+    field.visible && field.enabled
+}
+
+fn click(h: &mut Harness, handle: &str) {
+    assert!(crate::scenario::handle_at(handle).is_some(), "{handle} is drawn");
+    h.step(&json!({"click": {"handle": handle}})).unwrap();
+    h.frames(3);
 }
 
 /// How far the design's ids moved while `act` ran: each feature that ran again moves them.
@@ -83,157 +116,266 @@ fn moved(h: &mut Harness, act: impl FnOnce(&mut Harness)) -> u64 {
 }
 
 fn ok(h: &mut Harness) {
+    let shown = form(h).clone();
+    let sent = commands(&h.app, &shown);
+    let buttons = h.widgets("OK");
     h.step(&json!({"widget": "OK"})).unwrap();
     h.frames(4);
-    assert!(h.app.dialog.is_none(), "OK closes the manager");
+    let error = h.app.dialog.as_ref().and_then(|d| d.error.clone());
+    assert!(h.app.dialog.is_none(), "OK closes the table: OK at {buttons:?}, commands {sent:?}, error {error:?}");
 }
 
-/// Undo takes the step back, rules and features both, and redo makes it again.
+/// One undo takes the whole OK back, rules and features both, and redo makes it again.
 fn undoes(h: &mut Harness, before: &Arc<solidcraft_engine::doc::Document>) {
     let after = h.app.session.doc.clone();
     h.app.run("edit.undo", json!({})).unwrap();
-    assert_eq!(h.app.session.doc.plugin_rules, before.plugin_rules);
+    assert_eq!(h.app.session.doc.plugin_rules, before.plugin_rules, "one undo step");
     assert_eq!(h.app.session.doc.features, before.features);
     h.app.run("edit.redo", json!({})).unwrap();
     assert_eq!(h.app.session.doc.plugin_rules, after.plugin_rules);
     assert_eq!(h.app.session.doc.features, after.features);
 }
 
-fn clearance(h: &Harness, rule: &str) -> Option<String> {
-    let set = h.app.session.doc.rule_set("bearings", "seats")?;
-    set.rule(Some(rule))?.values.get("clearance")?.as_str().map(str::to_owned)
+fn rules_now(h: &Harness) -> Vec<String> {
+    h.app.session.doc.rule_set("fasteners", "fasteners").map(|set| set.rules.iter().map(|r| r.name.clone()).collect()).unwrap_or_default()
 }
 
-/// The manager makes, edits, activates and deletes rules through `plugin.manage_rule`: the
-/// features that use a rule run again with each change, only those, a deletion that leaves a
-/// feature without its rule says so in the dialog, and undo takes back each step.
+fn value(h: &Harness, rule: &str, key: &str) -> Option<Value> {
+    h.app.session.doc.rule_set("fasteners", "fasteners")?.rule(Some(rule))?.values.get(key).cloned()
+}
+
+/// A row per rule, a column per schema field in the plugin dialog's order headed by its title and unit; the
+/// countersink angle is greyed out in the rows that have no countersink, and the active rule is
+/// marked.
 #[test]
-fn the_plugin_rules_manager_edits_rules_and_the_features_that_use_them_follow() {
+fn the_rules_table_has_a_row_per_rule_and_a_column_per_field() {
     let mut h = Harness::new();
     h.app.home.open = false;
-    bearings(&mut h);
-    let a = seat(&mut h, "Seat A", "");
-    let b = seat(&mut h, "Seat B", "");
-
-    // The design has no rule yet: the manager shows the plugin's default rule, its values filled in.
+    fasteners(&mut h);
+    three_rules(&mut h);
     manage(&mut h, None);
-    assert_eq!(form(&mut h).title, "Bearing seats");
-    assert_eq!(form(&mut h).pick, 0);
-    let fields: Vec<(String, Input)> = form(&mut h).fields.iter().map(|(f, i)| (f.key.clone(), i.clone())).collect();
-    assert_eq!(fields, [("clearance".to_owned(), Input::Typed("0.02 mm".into())), ("fit".to_owned(), Input::Choice(Some(0)))]);
+    assert_eq!(form(&mut h).title, "Fasteners");
+    assert_eq!(names(&mut h), ["Standard", "Tight", "Loose"]);
+    // The order the plugin's dialog shows a rule's fields in: required first, then by key.
+    assert_eq!(form(&mut h).columns, ["clearance", "countersink", "countersink_angle", "head_gap"]);
+    for heading in ["Active", "Name", "Clearance (mm)", "Head gap (mm)", "Countersink", "Countersink angle (°)"] {
+        assert!(crate::scenario::rect_of(&format!("dialog:column:plugin_rules_table:{heading}")).is_some(), "{heading} heads a column");
+    }
+    for (index, rule) in ["Standard", "Tight", "Loose"].into_iter().enumerate() {
+        assert!(crate::scenario::handle_at(&format!("plugin_rules:cell:{index}:clearance")).is_some(), "{rule}'s clearance cell");
+    }
+    let at = row(&mut h, "Tight");
+    assert_eq!(form(&mut h).rows[at].fields.iter().find(|(f, _)| f.key == "clearance").unwrap().1, Input::Typed("0.1 mm".into()));
+    assert!(live(&mut h, "Tight", "countersink_angle"), "Tight is countersunk");
+    assert!(!live(&mut h, "Standard", "countersink_angle"), "greyed out where there is no countersink");
+    assert!(!live(&mut h, "Loose", "countersink_angle"));
+    assert!(live(&mut h, "Standard", "clearance"));
 
-    // 1. A new rule, made active: both features, which pick the active rule, run again.
-    new_rule(&mut h, "Snug");
-    form(&mut h).active = true;
-    set(&mut h, "clearance", "0.01 mm");
-    set(&mut h, "fit", "press");
+    // Ticking the countersink makes the angle editable in that row only.
+    set(&mut h, "Loose", "countersink", "true");
+    assert!(live(&mut h, "Loose", "countersink_angle"));
+    assert!(!live(&mut h, "Standard", "countersink_angle"));
+
+    // The active rule is marked; clicking another row's mark moves it there.
+    assert_eq!(form(&mut h).active, Some(0));
+    click(&mut h, "plugin_rules:active:2");
+    assert_eq!(form(&mut h).active, Some(2), "Loose is marked active");
+    ok(&mut h);
+    assert_eq!(h.app.session.doc.rule_set("fasteners", "fasteners").unwrap().active_name(), Some("Loose"));
+    assert_eq!(value(&h, "Loose", "countersink"), Some(json!(true)));
+}
+
+/// New rule, Copy, a rename, an edited cell and a deletion wait for OK, which makes them all as
+/// one undo step, with the re-run of the feature that uses an edited rule.
+#[test]
+fn new_copy_rename_edit_and_delete_are_one_undo_step() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    fasteners(&mut h);
+    three_rules(&mut h);
+    let a = fasten(&mut h, "Fastener A", "");
+    manage(&mut h, None);
+    let before = h.app.session.doc.clone();
+
+    click(&mut h, "plugin_rules:new");
+    assert_eq!(names(&mut h), ["Standard", "Tight", "Loose", "Fasteners 4"]);
+    assert_eq!(form(&mut h).selected, Some(3), "the new rule's row is marked");
+    let new = form(&mut h).rows[3].fields.iter().find(|(f, _)| f.key == "clearance").unwrap().1.clone();
+    assert_eq!(new, Input::Typed("0.2 mm".into()), "a new rule starts from the plugin's default rule");
+
+    click(&mut h, "plugin_rules:copy:1");
+    assert_eq!(names(&mut h), ["Standard", "Tight", "Tight copy", "Loose", "Fasteners 4"]);
+    assert!(live(&mut h, "Tight copy", "countersink_angle"), "a copy has its rule's values");
+
+    form(&mut h).rows[0].name = "Normal".into();
+    set(&mut h, "Normal", "clearance", "0.25 mm");
+    click(&mut h, "plugin_rules:delete:3");
+    assert_eq!(names(&mut h), ["Normal", "Tight", "Tight copy", "Fasteners 4"]);
+    assert_eq!(form(&mut h).deleted, ["Loose"]);
+    assert_eq!(rules_now(&h), ["Standard", "Tight", "Loose"], "nothing changes before OK");
+
+    let reran = moved(&mut h, ok);
+    assert!(reran > 0, "Fastener A, which uses the active rule, ran again");
+    assert_eq!(rules_now(&h), ["Normal", "Tight", "Tight copy", "Fasteners 4"]);
+    assert_eq!(value(&h, "Normal", "clearance"), Some(json!("0.25 mm")));
+    assert_eq!(value(&h, "Tight copy", "countersink_angle"), Some(json!("82 deg")));
+    assert_eq!(h.app.session.doc.rule_set("fasteners", "fasteners").unwrap().active_name(), Some("Normal"), "the renamed rule stays active");
+    assert_eq!(h.app.session.doc.plugin_run(a).unwrap().error, None);
+    undoes(&mut h, &before);
+}
+
+/// Cancel drops every edit.
+#[test]
+fn cancel_discards_the_tables_edits() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    fasteners(&mut h);
+    three_rules(&mut h);
+    manage(&mut h, None);
+    let before = h.app.session.doc.clone();
+    click(&mut h, "plugin_rules:new");
+    set(&mut h, "Tight", "clearance", "0.3 mm");
+    click(&mut h, "plugin_rules:delete:2");
+    click(&mut h, "plugin_rules:active:1");
+    h.step(&json!({"widget": "Cancel"})).unwrap();
+    h.frames(4);
+    assert!(h.app.dialog.is_none());
+    assert_eq!(h.app.session.doc.plugin_rules, before.plugin_rules);
+    assert_eq!(h.app.session.doc.features, before.features);
+}
+
+/// An expression that doesn't work out, a value out of the schema's range and a name another row
+/// has are refused in their cells, and OK has nothing to run while one is.
+#[test]
+fn an_invalid_cell_says_why_and_keeps_ok_from_running() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    fasteners(&mut h);
+    three_rules(&mut h);
+    manage(&mut h, None);
+    let doc = h.app.session.doc.clone();
+    let problem = |h: &mut Harness, rule: &str, key: &str| {
+        let at = row(h, rule);
+        let (field, input) = form(h).rows[at].fields.iter().find(|(f, _)| f.key == key).unwrap().clone();
+        cell_problem(&doc, &field, &input)
+    };
+    set(&mut h, "Standard", "clearance", "-1 mm");
+    assert!(problem(&mut h, "Standard", "clearance").is_some_and(|why| why.contains('0')), "below the minimum");
+    set(&mut h, "Standard", "clearance", "0.2 mm +");
+    assert!(problem(&mut h, "Standard", "clearance").is_some(), "not an expression");
+    set(&mut h, "Tight", "countersink_angle", "130 deg");
+    assert!(problem(&mut h, "Tight", "countersink_angle").is_some_and(|why| why.contains("120")), "above the maximum");
+    // Out of range where it is hidden is not a problem: the row doesn't send it.
+    set(&mut h, "Loose", "countersink_angle", "130 deg");
+    assert_eq!(problem(&mut h, "Loose", "countersink_angle"), None);
     let shown = form(&mut h).clone();
-    let commands = commands(&h.app, &shown).unwrap();
-    assert_eq!(
-        commands,
-        [(
-            COMMAND.to_owned(),
-            json!({"plugin":"bearings","type":"seats","name":"Snug","active":true,"values":{"clearance":"0.01 mm","fit":"press"}})
-        )]
-    );
+    assert!(commands(&h.app, &shown).is_err(), "OK is off");
+
+    set(&mut h, "Standard", "clearance", "0.2 mm");
+    set(&mut h, "Tight", "countersink_angle", "82 deg");
+    let shown = form(&mut h).clone();
+    assert!(commands(&h.app, &shown).is_ok());
+    form(&mut h).rows[2].name = "Tight".into();
+    h.frames(2);
+    assert!(name_problem(form(&mut h), 2).is_some_and(|why| why.contains("Tight")), "two rules named Tight");
+    let shown = form(&mut h).clone();
+    assert!(commands(&h.app, &shown).is_err());
+    assert_eq!(h.app.session.doc.plugin_rules, doc.plugin_rules);
+}
+
+/// The table makes, edits, activates and deletes rules through `plugin.manage_rule`: the features
+/// that use a rule run again with each change, only those, and a rule a feature names can't be
+/// deleted, with what the command says of it.
+#[test]
+fn the_features_that_use_a_rule_follow_it_and_a_rule_in_use_is_not_deleted() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    fasteners(&mut h);
+    let a = fasten(&mut h, "Fastener A", "");
+    let b = fasten(&mut h, "Fastener B", "");
+
+    // The design has no rule yet: the table lists the plugin's default rule, its values filled in.
+    manage(&mut h, None);
+    assert_eq!(names(&mut h), ["Standard"]);
+    let shown = form(&mut h).clone();
+    assert!(commands(&h.app, &shown).unwrap().is_empty(), "nothing to do");
+
+    // 1. A new rule made active: both features, which pick the active rule, run again; the
+    // default rule the table listed stays a rule of the design.
+    click(&mut h, "plugin_rules:new");
+    form(&mut h).rows[1].name = "Snug".into();
+    set(&mut h, "Snug", "clearance", "0.05 mm");
+    click(&mut h, "plugin_rules:active:1");
     let before = h.app.session.doc.clone();
     let both = moved(&mut h, ok);
     assert!(both > 0, "the features ran again");
-    let set_now = h.app.session.doc.rule_set("bearings", "seats").unwrap().clone();
-    assert_eq!(set_now.active_name(), Some("Snug"));
-    assert_eq!(clearance(&h, "Snug").as_deref(), Some("0.01 mm"));
+    assert_eq!(rules_now(&h), ["Standard", "Snug"]);
+    assert_eq!(h.app.session.doc.rule_set("fasteners", "fasteners").unwrap().active_name(), Some("Snug"));
     for id in [a, b] {
         assert_eq!(h.app.session.doc.plugin_run(id).unwrap().error, None);
     }
     undoes(&mut h, &before);
 
-    // 2. A value edited: both run again, with it.
-    manage(&mut h, None);
-    assert_eq!(form(&mut h).pick, 0, "the manager opens on the active rule");
-    assert!(form(&mut h).active);
-    set(&mut h, "clearance", "0.03 mm");
-    let before = h.app.session.doc.clone();
-    assert_eq!(moved(&mut h, ok), both, "both features ran again");
-    assert_eq!(clearance(&h, "Snug").as_deref(), Some("0.03 mm"));
-    let parameter = h.app.session.doc.param_values().0.get("bearings_seats_clearance").map(|v| v.v);
-    assert!(parameter.is_some_and(|v| (v - 0.03).abs() < 1e-9), "the features read 0.03 mm: {parameter:?}");
-    undoes(&mut h, &before);
-
-    // 3. A second rule, not active, that only Seat A picks: only Seat A follows it.
-    manage(&mut h, None);
-    new_rule(&mut h, "Loose");
-    form(&mut h).active = false;
-    set(&mut h, "clearance", "0.08 mm");
-    assert_eq!(moved(&mut h, ok), 0, "a rule nothing picks runs nothing");
-    assert_eq!(h.app.session.doc.rule_set("bearings", "seats").unwrap().active_name(), Some("Snug"));
+    // 2. A rule only Fastener A names: editing it runs only Fastener A again.
+    h.app.run(COMMAND, json!({"plugin": "fasteners", "type": "fasteners", "name": "Press", "values": {"clearance": "0.01 mm"}})).unwrap();
     let one = moved(&mut h, |h| {
-        h.app.run("plugin.feature", json!({"plugin": "bearings", "entry": "seat", "params": {"rule": "Loose"}, "replace": a})).unwrap();
+        h.app.run("plugin.feature", json!({"plugin": "fasteners", "entry": "fasten", "params": {"rule": "Press"}, "replace": a})).unwrap();
     });
     assert!(one > 0 && one < both, "one feature is less than two: {one} of {both}");
-    manage(&mut h, Some("Loose"));
-    assert_eq!(form(&mut h).pick, 1);
-    assert!(!form(&mut h).active);
-    set(&mut h, "clearance", "0.09 mm");
-    let before = h.app.session.doc.clone();
-    assert_eq!(moved(&mut h, ok), one, "only Seat A ran again");
-    undoes(&mut h, &before);
-    manage(&mut h, Some("Snug"));
-    set(&mut h, "clearance", "0.04 mm");
-    assert_eq!(moved(&mut h, ok), one, "only Seat B, which picks the active rule");
+    manage(&mut h, None);
+    set(&mut h, "Press", "head_gap", "0.6 mm");
+    assert_eq!(moved(&mut h, ok), one, "only Fastener A ran again");
+    let parameter = h.app.session.doc.param_values().0.get("fasteners_fasteners_clearance").map(|v| v.v);
+    assert!(parameter.is_some_and(|v| (v - 0.05).abs() < 1e-9), "the active rule's numbers are parameters: {parameter:?}");
 
-    // 4. Deleting the rule Seat A names: Seat A can't run again, keeps its output, and the
-    // dialog says why.
-    manage(&mut h, Some("Loose"));
-    let before = h.app.session.doc.clone();
-    h.step(&json!({"widget": "Delete rule"})).unwrap();
-    h.frames(4);
-    let names: Vec<String> = h.app.session.doc.rule_set("bearings", "seats").unwrap().rules.iter().map(|r| r.name.clone()).collect();
-    assert_eq!(names, ["Snug"]);
+    // 3. Deleting Press, which Fastener A names, is refused with what the command says. (A
+    // feature naming the plugin's default rule would take the plugin's values without it.)
+    manage(&mut h, None);
+    let at = row(&mut h, "Press");
+    click(&mut h, &format!("plugin_rules:delete:{at}"));
+    assert_eq!(names(&mut h), ["Standard", "Snug", "Press"], "the row stays");
+    assert!(form(&mut h).deleted.is_empty());
     let notes = form(&mut h).notes.clone();
-    assert!(notes.iter().any(|n| n.contains("Seat A") && n.contains("Loose")), "{notes:?}");
-    assert!(h.app.session.doc.plugin_run(a).unwrap().error.is_some());
+    assert!(notes.iter().any(|n| n.contains("Fastener A") && n.contains("Press")), "{notes:?}");
+    // Snug, which only the active rule's users follow, can go: they take Standard then.
+    let at = row(&mut h, "Snug");
+    click(&mut h, &format!("plugin_rules:delete:{at}"));
+    assert_eq!(names(&mut h), ["Standard", "Press"]);
+    assert_eq!(form(&mut h).active, Some(0), "the active mark moves to a rule that stays");
+    ok(&mut h);
+    assert_eq!(rules_now(&h), ["Standard", "Press"]);
     assert_eq!(h.app.session.doc.plugin_run(b).unwrap().error, None);
-    assert_eq!(form(&mut h).pick, 0, "the manager shows the first rule again");
-    h.app.dialog = None;
-    undoes(&mut h, &before);
-    h.app.run("edit.undo", json!({})).unwrap();
-    assert_eq!(h.app.session.doc.plugin_run(a).unwrap().error, None, "undo brings back the rule and Seat A's run");
 }
 
-/// A plugin without ribbon groups ends its Plugins-menu section with "Manage Bearing seats…",
-/// which opens the manager; a value the schema refuses keeps OK from running.
+/// A plugin without ribbon groups ends its Plugins-menu section with "Manage Fasteners…", which
+/// opens the table; the plugin's default rule, listed while the design keeps none, can't be
+/// deleted.
 #[test]
 fn a_plugins_menu_section_ends_with_its_rule_types_manager() {
     let mut h = Harness::new();
     h.app.home.open = false;
-    bearings(&mut h);
+    fasteners(&mut h);
     let rows = crate::plugin_menu::rows(&h.app);
     let section = rows.iter().find(|row| row.id == "plugin:0").expect("the plugin's submenu");
     let last = section.children.last().unwrap();
-    assert_eq!((last.id.as_str(), last.label.as_str()), ("plugin_rules:0:seats", "Manage Bearing seats…"));
+    assert_eq!((last.id.as_str(), last.label.as_str()), ("plugin_rules:0:fasteners", "Manage Fasteners…"));
     crate::plugin_menu::choose(&mut h.app, &last.id);
     h.frames(4);
-    assert_eq!(form(&mut h).kind, "seats");
-    assert!(!form(&mut h).fields.is_empty(), "the rule type's fields are drawn");
-    assert!(h.widget("Delete rule").is_none(), "the plugin's default rule is not the design's to delete");
-    set(&mut h, "clearance", "-1 mm");
-    let before = h.app.session.doc.clone();
-    h.step(&json!({"widget": "OK"})).unwrap();
-    h.frames(4);
-    assert_eq!(h.app.session.doc.plugin_rules, before.plugin_rules, "a negative clearance is refused");
+    assert_eq!(form(&mut h).kind, "fasteners");
+    click(&mut h, "plugin_rules:delete:0");
+    assert_eq!(names(&mut h), ["Standard"]);
+    assert!(!form(&mut h).notes.is_empty(), "the default rule is not the design's to delete");
 }
 
-/// "Edit rules…" at the bottom of a rule picker opens the manager on the rule the picker shows;
-/// closed again, the picker lists the rules as they are then.
+/// "Edit rules…" at the bottom of a rule picker opens the table marked on the rule the picker
+/// shows; closed again, the picker lists the rules as they are then.
 #[test]
-fn a_rule_pickers_edit_rules_opens_the_manager_on_its_rule() {
+fn a_rule_pickers_edit_rules_opens_the_table_on_its_rule() {
     let mut h = Harness::new();
     h.app.home.open = false;
-    bearings(&mut h);
-    for name in ["Snug", "Loose"] {
-        h.app.run(COMMAND, json!({"plugin": "bearings", "type": "seats", "name": name})).unwrap();
-    }
-    let a = seat(&mut h, "Seat A", "Loose");
+    fasteners(&mut h);
+    three_rules(&mut h);
+    let a = fasten(&mut h, "Fastener A", "Loose");
     crate::plugin_menu::edit_plugin_feature(&mut h.app, a).unwrap();
     h.app.plugin_menu.dialogs.last_mut().unwrap().preview = false;
     h.frames(4);
@@ -241,11 +383,13 @@ fn a_rule_pickers_edit_rules_opens_the_manager_on_its_rule() {
     h.frames(2);
     h.step(&json!({"widget": "Edit rules…"})).unwrap();
     h.frames(4);
-    assert_eq!(form(&mut h).pick, 1, "the manager shows Loose");
-    assert!(!form(&mut h).fields.is_empty());
+    assert_eq!(form(&mut h).selected, Some(2), "the table marks Loose");
+    assert!(crate::scenario::handle_at("plugin_rules:name:2").is_some(), "Loose's row is drawn");
     let picked = h.app.plugin_menu.dialog().unwrap().fields.as_ref().unwrap()[0].1.clone();
     assert_eq!(picked, Input::Text("Loose".into()), "the picker keeps its rule");
-    new_rule(&mut h, "Press");
+    click(&mut h, "plugin_rules:new");
+    let at = form(&mut h).rows.len() - 1;
+    form(&mut h).rows[at].name = "Press".into();
     ok(&mut h);
     h.step(&json!({"widget": "Loose"})).unwrap();
     h.frames(2);

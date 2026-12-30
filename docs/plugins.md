@@ -2234,12 +2234,18 @@ edits, copies, renames, deletes or activates one, checking the values against th
 work headless (CLI, MCP, scripts), and an edit is one undo step with the runs it causes. A running
 plugin reads rules with `plugin.rules` when its manifest lists it in `runtime.commands`.
 
-In the app, each rule type has a manager, the one Sheet Metal Rules has: a rule or "New rule…"
-(which starts from the default rule), its name, the schema's fields drawn as the entry dialogs draw
-them (a number is an expression in its unit), Active rule and Delete rule. OK runs
-`plugin.manage_rule`. It opens from "Manage <title>…" at the end of each of the plugin's ribbon
-group menus (or of its Plugins-menu section when it declares no groups), and from "Edit rules…" at
-the bottom of a rule picker's dropdown, on the rule the picker shows.
+In the app, each rule type has a table, as Configurations has: a row per rule with a mark for the
+active rule, its name (edited in place), then a column per schema field, headed by the field's title
+and unit, in the order the entry dialogs list fields by default (required fields first, then by
+key; a rule schema's declared order isn't kept). A cell edits as the entry dialogs edit the field (a number is an
+expression in its unit, a choice a dropdown, a boolean a check box); a field shown only under a
+condition is greyed out in the rows where the condition doesn't hold, and an invalid cell is red with
+the reason on hover. New rule starts from the default rule, Copy from the row's rule; Delete refuses
+a rule a feature names when that feature could not run again without it. Edits wait for OK, which
+runs `plugin.manage_rule` for each change as one undo step; Cancel drops them. The card is resized by
+its edges and scrolls sideways for more fields. It opens from "Manage <title>…" at the end of each
+of the plugin's ribbon group menus (or of its Plugins-menu section when it declares no groups), and
+from "Edit rules…" at the bottom of a rule picker's dropdown, marking the rule the picker shows.
 
 ### Per-user settings (`user-storage@0.1`)
 

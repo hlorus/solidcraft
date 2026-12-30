@@ -6949,6 +6949,9 @@ pub(crate) fn card_width(d: &Dialog) -> f32 {
         t.form_card_width * 3.0
     } else if matches!(d.kind, Kind::Weld(_)) {
         t.form_card_width + 2.0 * (t.space_24 + t.space_16)
+    } else if matches!(d.kind, Kind::PluginRules(_)) {
+        // A rule's name and about four of its fields; more scroll sideways.
+        t.form_card_width * 2.4
     } else if matches!(d.kind, Kind::Frame(_)) {
         // Room for a corner override's type, Flip and bin on one row.
         t.form_card_width + 2.0 * t.space_24
@@ -7122,6 +7125,8 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
         Kind::ChatContext => true,
         Kind::ScaleInk { .. } | Kind::EditInk(_) => apply_commands(app, &d).is_ok(),
         Kind::Material { editor, .. } => !editor.editing() && apply_commands(app, &d).is_ok(),
+        // OK waits while a rule's name or a cell is invalid.
+        Kind::PluginRules(_) => apply_commands(app, &d).is_ok(),
         Kind::SaveMesh(k) => crate::dialogs_save_mesh::ready_for(k, &d.inputs),
         // OK waits for values the engine takes; the drawing says why it does not.
         Kind::ShaftSpline(_) => built.unwrap_or_else(|| apply_commands(app, &d).is_ok()),
@@ -7180,7 +7185,12 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     let panel = crate::ui_kit::Panel::new(&heading, egui::Id::unique(("sc_dialog", title_of(&d))), anchor, drag_bounds, side, frame);
     let max_width = (docked.x - drag_bounds.left()).max(crate::frame::DIALOG_MIN_W);
     // The configuration table's card is resized by its edges, like the Parameters card (T-693).
-    let sized = matches!(d.kind, Kind::Motion(crate::dialogs_motion::Mo::Configurations { .. })).then_some(CONFIGURATIONS_SIZE);
+    // A plugin's rules table too, with a size of its own.
+    let sized = match d.kind {
+        Kind::Motion(crate::dialogs_motion::Mo::Configurations { .. }) => Some(CONFIGURATIONS_SIZE),
+        Kind::PluginRules(_) => Some(crate::dialogs_plugin_rules::SIZE),
+        _ => None,
+    };
     let body_height = if weld { Some(vp.height()) } else { sized.as_ref().and_then(|size| size.height(ctx)) };
     let panel = panel.body_height(body_height);
     let panel = if fixed_width {
@@ -7229,7 +7239,9 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             painted = ui.is_visible() && !ui.is_sizing_pass();
             let mut collapsed = d.collapsed;
             // A study/configuration owns Enter for its cells, including when folded.
-            let cell_enter = matches!(&d.kind, Kind::Motion(k) if k.wide()) || matches!(&d.kind, Kind::Material { editor, .. } if editor.editing());
+            let cell_enter = matches!(&d.kind, Kind::Motion(k) if k.wide())
+                || matches!(&d.kind, Kind::Material { editor, .. } if editor.editing())
+                || matches!(d.kind, Kind::PluginRules(_));
             if cell_enter && collapsed {
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
             }
@@ -8920,6 +8932,10 @@ pub(crate) fn run_dialog(app: &mut SolveApp, d: &Dialog) -> Result<(), String> {
     // Saving asks for a file name first; `Err("")` is the user backing out of that.
     if let Kind::SaveMesh(k) = &d.kind {
         return crate::dialogs_save_mesh::run(app, k, &d.inputs);
+    }
+    // A plugin's rules table: its commands and the re-runs they cause are one undo step.
+    if let Kind::PluginRules(k) = &d.kind {
+        return crate::dialogs_plugin_rules::run(app, k);
     }
     if computes_on_ok(d) {
         let prepared = DialogComputation::new(app, d)?.compute()?;
