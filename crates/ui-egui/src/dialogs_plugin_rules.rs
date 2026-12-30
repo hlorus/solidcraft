@@ -210,7 +210,7 @@ fn expression(doc: &Document, field: &SchemaField, text: &str) -> String {
 /// schema's limits.
 fn number_problem(doc: &Document, field: &SchemaField, text: &str) -> Option<String> {
     if text.trim().is_empty() {
-        return field.required.then(|| tr!("ui.plugin_rule_empty"));
+        return field.required.then(|| tr!("ui.plugin_rule_empty").to_owned());
     }
     let v = match evaluate(doc, field, text) {
         Ok(v) => v,
@@ -271,7 +271,7 @@ fn values_of(doc: &Document, fields: &[(SchemaField, Input)]) -> Result<Map<Stri
 fn name_problem(k: &PluginRules, index: usize) -> Option<String> {
     let name = k.rows.get(index)?.name.trim();
     if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
-        return Some(tr!("ui.plugin_rule_name_invalid"));
+        return Some(tr!("ui.plugin_rule_name_invalid").to_owned());
     }
     k.rows.iter().enumerate().any(|(i, r)| i != index && r.name.trim() == name).then(|| tr!("ui.plugin_rule_name_taken", name = name))
 }
@@ -332,7 +332,7 @@ pub fn table_rows(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
             }
         })
         .collect();
-    let mut labels = vec![tr!("ui.plugin_rule_active_column"), tr!("ui.plugin_rule_name")];
+    let mut labels = vec![tr!("ui.plugin_rule_active_column").to_owned(), tr!("ui.plugin_rule_name").to_owned()];
     labels.extend(titles);
     labels.push(solidcraft_ui_text::tr_label("Actions").to_owned());
     let widths_key = egui::Id::new(("sc_plugin_rules_columns", &k.plugin, &k.kind));
@@ -403,8 +403,7 @@ pub fn table_rows(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
                 }
                 cells.cell(|ui| {
                     ui.horizontal(|ui| {
-                        let copy =
-                            ui_kit::button(ui, copy_label.as_str(), ui_kit::Button::Small).backing_on_hover_text(tr!("ui.plugin_rule_copy_tip"));
+                        let copy = ui_kit::button(ui, copy_label, ui_kit::Button::Small).backing_on_hover_text(tr!("ui.plugin_rule_copy_tip"));
                         crate::scenario::publish_handle(&format!("plugin_rules:copy:{index}"), copy.rect.center());
                         if copy.clicked() {
                             act = Some(Act::Copy(index));
@@ -513,7 +512,7 @@ fn delete(app: &SolveApp, k: &mut PluginRules, index: usize) {
     k.notes.clear();
     match (&row.origin, row.kept) {
         (Some(_), false) => {
-            k.notes = vec![tr!("ui.plugin_rule_default_kept")];
+            k.notes = vec![tr!("ui.plugin_rule_default_kept").to_owned()];
             return;
         }
         (Some((name, _)), true) => {
