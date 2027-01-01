@@ -25,7 +25,9 @@ fn fasteners(h: &mut Harness) {
         "module":"plugin.wasm","commands":["solid.box"],"limits":{"fuel":10_000_000,"memory_mib":2,"deadline_ms":5000},
         "entries":[{"name":"fasten","effect":"edit","input_schema":{"type":"object","properties":{
             "rule":{"type":"string","title":"Rule","x-solidcraft-rule":"fasteners"}}},"slots":[{"kind":"menu","name":"Fasten"}]}],
-        "rules":{"fasteners":{"title":"Fasteners","schema":{"type":"object","properties":{
+        // Bolts lists before Fasteners, which ends the plugin's menu section.
+        "rules":{"bolts":{"title":"Bolts","schema":{"type":"object","properties":bolt_fields()},"default_rule":{"name":"Metric"}},
+            "fasteners":{"title":"Fasteners","schema":{"type":"object","properties":{
             "clearance":{"type":"number","title":"Clearance","unit":"mm","minimum":0,"default":0.2},
             "head_gap":{"type":"number","title":"Head gap","unit":"mm","minimum":0,"default":0.5},
             "countersink":{"type":"boolean","title":"Countersink","default":false},
@@ -39,6 +41,27 @@ fn fasteners(h: &mut Harness) {
     h.app.session.plugin_state.plugins_dir = Some(h.dir.join("plugins"));
     h.app.session.execute("plugin.install", &json!({"path": zip, "replace": true, "approve": {}})).unwrap();
     crate::plugin_menu::refresh(&mut h.app);
+}
+
+/// The rule type "Bolts": more fields than a card of the default width shows at once, with long
+/// titles.
+fn bolt_fields() -> Value {
+    let titles = [
+        "Shank diameter Ø",
+        "Head diameter Ø",
+        "Head height",
+        "Chamfer width",
+        "Thread length",
+        "Washer outer diameter Ø",
+        "Washer thickness",
+        "Nut width across flats",
+    ];
+    let fields: serde_json::Map<String, Value> = titles
+        .iter()
+        .enumerate()
+        .map(|(i, title)| (format!("f{i}"), json!({"type":"number","title":title,"unit":"mm","minimum":0,"default":1 + i})))
+        .collect();
+    Value::Object(fields)
 }
 
 /// The design's rules Standard, Tight (countersunk) and Loose, Standard active.
@@ -394,4 +417,45 @@ fn a_rule_pickers_edit_rules_opens_the_table_on_its_rule() {
     h.step(&json!({"widget": "Loose"})).unwrap();
     h.frames(2);
     assert!(h.widget("Press").is_some(), "the picker lists the new rule");
+}
+
+/// With more field columns than the card shows, the fields scroll between the fixed Active and
+/// Name columns and the fixed row actions: no field cell shows under the actions. A wider card
+/// widens the field columns.
+#[test]
+fn the_field_columns_scroll_beside_the_actions_and_share_a_wider_card() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    fasteners(&mut h);
+    let card = |h: &mut Harness, width: f32| {
+        h.ctx.data_mut(|data| data.insert_persisted(egui::Id::unique(SIZE.width), width));
+        h.frames(4);
+    };
+    let field_width = |key: &str| crate::scenario::rect_of(&format!("plugin_rules:shown:0:{key}")).map_or(0.0, |r| r.width());
+    let heading = |title: &str| crate::scenario::rect_of(&format!("dialog:column:plugin_rules_table:{title} (mm)")).map(|r| r.width());
+    open(&mut h.app, "fasteners", "bolts", None);
+    h.frames(4);
+    assert_eq!(form(&mut h).columns.len(), 8);
+    for width in [700.0, 1000.0, 1400.0] {
+        card(&mut h, width);
+        let content = crate::scenario::count_of("dialog:table:plugin_rules_table:content_width").unwrap_or_default();
+        let actions = crate::scenario::rect_of("plugin_rules:actions:0").expect("the row actions are drawn");
+        for key in form(&mut h).columns.clone() {
+            let Some(shown) = crate::scenario::rect_of(&format!("plugin_rules:shown:0:{key}")) else { continue };
+            let under = shown.intersect(actions);
+            assert!(
+                under.width() <= 0.5 || under.height() <= 0.5,
+                "at {width}: {key} shows {shown:?} under the actions {actions:?} (content {content})"
+            );
+        }
+    }
+    card(&mut h, 700.0);
+    let narrow = (heading("Shank diameter Ø"), field_width("f0"));
+    card(&mut h, 1400.0);
+    let wide = (heading("Shank diameter Ø"), field_width("f0"));
+    assert!(wide.0.zip(narrow.0).is_some_and(|(w, n)| w > n + 1.0), "a wider card widens the field columns: {narrow:?} at 700, {wide:?} at 1400");
+    let name = |h: &mut Harness| crate::scenario::rect_of("dialog:column:plugin_rules_table:Name").map(|r| r.width());
+    let wide_name = name(&mut h);
+    card(&mut h, 700.0);
+    assert_eq!(name(&mut h), wide_name, "the name column keeps its width");
 }

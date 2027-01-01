@@ -339,6 +339,11 @@ pub fn table_rows(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
     let dragged: Vec<Option<f32>> = ui.ctx().data_mut(|m| m.get_persisted(widths_key)).unwrap_or_default();
     let copy_label = tr!("ui.plugin_rule_copy");
     let last = labels.len() - 1;
+    // The row actions' width as drawn last frame: the column keeps that much room, so no field
+    // column runs under it.
+    let actions_key = egui::Id::new(("sc_plugin_rules_actions", &k.plugin, &k.kind));
+    let drawn_actions: f32 = ui.ctx().data(|m| m.get_temp(actions_key)).unwrap_or(0.0);
+    let actions_width = (ui_kit::ContentWidth::button(ui, copy_label) + gap + t.control_height).max(drawn_actions) + t.space_12;
     let name_width = k.rows.iter().map(|r| ui_kit::ContentWidth::label(ui, &r.name)).fold(t.form_label_width, f32::max).min(t.form_card_width);
     let columns: Vec<_> = labels
         .iter()
@@ -347,13 +352,12 @@ pub fn table_rows(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
             let manual = dragged.get(index).copied().flatten();
             match index {
                 0 => ui_kit::Column::new(label, 0.0).min_content_width(ui_kit::row_height() + t.space_12).manual_width(manual).frozen(),
-                1 => ui_kit::Column::new(label, 1.4).flex().min_content_width(name_width + t.space_24).manual_width(manual).frozen(),
+                // The name keeps its width: a wider card widens the field columns.
+                1 => ui_kit::Column::new(label, 0.0).min_content_width(name_width + t.space_24).manual_width(manual).frozen(),
                 // The row actions stay in view while the fields scroll sideways.
-                i if i == last => ui_kit::Column::new(label, 0.0)
-                    .icon_only()
-                    .min_content_width(ui_kit::ContentWidth::button(ui, &copy_label) + gap + t.control_height + t.space_12)
-                    .frozen_right(),
+                i if i == last => ui_kit::Column::new(label, 0.0).icon_only().min_content_width(actions_width).frozen_right(),
                 // Room for a short heading in full; a longer one elides and shows in full on hover.
+                // The field columns share the rest of the card's width.
                 _ => ui_kit::Column::new(label, 1.0)
                     .flex()
                     .min_content_width(
@@ -364,6 +368,7 @@ pub fn table_rows(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
         })
         .collect();
     let mut act = None;
+    let mut actions_drawn = 0.0_f32;
     let problems: Vec<Option<String>> = (0..k.rows.len()).map(|i| name_problem(k, i)).collect();
     let PluginRules { columns: keys, rows, active, selected, reveal, .. } = &mut *k;
     ui_kit::table_custom(ui, "plugin_rules_table", &columns, &tr!("ui.plugin_rules_empty"), |ui, table| {
@@ -390,6 +395,8 @@ pub fn table_rows(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
                 });
                 for key in keys.iter() {
                     cells.cell(|ui| {
+                        // The part of the cell in view, beside the frozen columns.
+                        crate::scenario::publish_rect(&format!("plugin_rules:shown:{index}:{key}"), ui.max_rect().intersect(ui.clip_rect()));
                         let Some((field, input)) = row.fields.iter_mut().find(|(f, _)| &f.key == key) else { return };
                         let handle = format!("plugin_rules:cell:{index}:{key}");
                         // A field its condition hides in this row is greyed out, not editable.
@@ -402,7 +409,8 @@ pub fn table_rows(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
                     });
                 }
                 cells.cell(|ui| {
-                    ui.horizontal(|ui| {
+                    crate::scenario::publish_rect(&format!("plugin_rules:actions:{index}"), ui.max_rect());
+                    let drawn = ui.horizontal(|ui| {
                         let copy = ui_kit::button(ui, copy_label, ui_kit::Button::Small).backing_on_hover_text(tr!("ui.plugin_rule_copy_tip"));
                         crate::scenario::publish_handle(&format!("plugin_rules:copy:{index}"), copy.rect.center());
                         if copy.clicked() {
@@ -414,6 +422,7 @@ pub fn table_rows(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
                             act = Some(Act::Delete(index));
                         }
                     });
+                    actions_drawn = actions_drawn.max(drawn.response.rect.width());
                 });
             });
             if shown && *reveal {
@@ -427,6 +436,10 @@ pub fn table_rows(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
             act = Some(Act::Add);
         }
     });
+    if actions_drawn > 0.0 && (actions_drawn - drawn_actions).abs() > 0.5 {
+        ui.ctx().data_mut(|m| m.insert_temp(actions_key, actions_drawn));
+        ui.ctx().request_repaint();
+    }
     match act {
         Some(Act::Activate(index)) => k.active = Some(index),
         Some(Act::Copy(index)) => {
