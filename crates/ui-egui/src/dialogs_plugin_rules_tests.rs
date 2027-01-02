@@ -517,7 +517,7 @@ fn the_name_column_fits_the_longest_name() {
     form(&mut h).rows[1].name = "Standard copy for the long bolts".into();
     h.frames(3);
     let after = name();
-    let shown = crate::scenario::rect_of("plugin_rules:name:1").is_some();
+    let shown = crate::scenario::handle_at("plugin_rules:name:1").is_some();
     assert!(shown && after > before + 20.0, "the column widens for the longer name: {before} then {after}");
 }
 
@@ -581,7 +581,8 @@ fn a_list_field_is_edited_in_the_list_editor_and_saved_by_ok() {
     assert!(form(&mut h).list_open.is_none(), "Done closes the list editor");
     assert!(h.widget("4 items").is_some());
     ok(&mut h);
-    let saved = value(&h, "ISO", "bands").expect("the rule holds its bands");
+    let saved = h.app.session.doc.rule_set("fasteners", "tolerances").and_then(|set| set.rule(Some("ISO"))?.values.get("bands").cloned());
+    let saved = saved.expect("the rule holds its bands");
     let saved = saved.as_array().expect("a list");
     assert_eq!(saved.len(), 4);
     let first = &saved[0]["value"];
