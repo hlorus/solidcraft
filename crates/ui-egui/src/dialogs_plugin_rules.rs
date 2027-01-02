@@ -51,6 +51,8 @@ pub struct PluginRules {
     reveal: bool,
     /// Why the last Delete was refused.
     pub notes: Vec<String>,
+    /// The list field whose items are being edited, by its row's id and its key.
+    pub(crate) list_open: Option<(u64, String)>,
 }
 
 /// One rule as the table shows it.
@@ -91,7 +93,7 @@ pub fn open(app: &mut SolveApp, plugin: &str, kind: &str, rule: Option<&str>) {
     let rows: Vec<Row> = listed
         .into_iter()
         .map(|(name, values)| {
-            let fields = load(doc, &rule_type.schema, values);
+            let fields = load(doc, &rule_type, values);
             let sent = values_of(doc, &fields).unwrap_or_default();
             Row { id: next_id(), kept: set.is_some(), origin: Some((name.clone(), sent)), name, fields }
         })
@@ -115,6 +117,7 @@ pub fn open(app: &mut SolveApp, plugin: &str, kind: &str, rule: Option<&str>) {
         selected,
         reveal: selected.is_some(),
         notes: Vec::new(),
+        list_open: None,
     };
     // A plugin dialog picking into the view keeps its picks; any other dialog makes way.
     if let Some(d) = app.dialog.as_ref()
@@ -132,14 +135,21 @@ pub fn open(app: &mut SolveApp, plugin: &str, kind: &str, rule: Option<&str>) {
 fn cell_kind(field: &SchemaField) -> bool {
     matches!(
         field.kind,
-        SchemaKind::Number { .. } | SchemaKind::Integer { .. } | SchemaKind::Boolean | SchemaKind::Choice { .. } | SchemaKind::Text { .. }
+        SchemaKind::Number { .. }
+            | SchemaKind::Integer { .. }
+            | SchemaKind::Boolean
+            | SchemaKind::Choice { .. }
+            | SchemaKind::Text { .. }
+            | SchemaKind::List { .. }
     )
 }
 
 /// The fields of the rule type, filled from `values` over the schema's defaults; a number is its
 /// expression.
-fn load(doc: &Document, schema: &Value, values: &Map<String, Value>) -> Vec<(SchemaField, Input)> {
+fn load(doc: &Document, rule_type: &craft_plugin::rules::RuleType, values: &Map<String, Value>) -> Vec<(SchemaField, Input)> {
+    let schema = &rule_type.schema;
     let Some(mut fields) = crate::plugin_menu::form(schema) else { return Vec::new() };
+    crate::plugin_menu::declared_order(schema, &rule_type.schema_property_order, &mut fields);
     for (field, input) in &mut fields {
         let value = values.get(&field.key).or_else(|| schema.pointer(&format!("/properties/{}/default", field.key)));
         if matches!(field.kind, SchemaKind::Number { .. } | SchemaKind::Integer { .. }) {
@@ -344,7 +354,13 @@ pub fn table_rows(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
     let actions_key = egui::Id::new(("sc_plugin_rules_actions", &k.plugin, &k.kind));
     let drawn_actions: f32 = ui.ctx().data(|m| m.get_temp(actions_key)).unwrap_or(0.0);
     let actions_width = (ui_kit::ContentWidth::button(ui, copy_label) + gap + t.control_height).max(drawn_actions) + t.space_12;
-    let name_width = k.rows.iter().map(|r| ui_kit::ContentWidth::label(ui, &r.name)).fold(t.form_label_width, f32::max).min(t.form_card_width);
+    // The longest name in full, with the editor's insets, up to a card's width.
+    let name_width = k
+        .rows
+        .iter()
+        .map(|r| ui_kit::ContentWidth::label(ui, &r.name) + 2.0 * t.form_inset + t.space_8)
+        .fold(t.form_label_width, f32::max)
+        .min(t.form_card_width);
     let columns: Vec<_> = labels
         .iter()
         .enumerate()
@@ -370,7 +386,7 @@ pub fn table_rows(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
     let mut act = None;
     let mut actions_drawn = 0.0_f32;
     let problems: Vec<Option<String>> = (0..k.rows.len()).map(|i| name_problem(k, i)).collect();
-    let PluginRules { columns: keys, rows, active, selected, reveal, .. } = &mut *k;
+    let PluginRules { columns: keys, rows, active, selected, reveal, list_open, .. } = &mut *k;
     ui_kit::table_custom(ui, "plugin_rules_table", &columns, &tr!("ui.plugin_rules_empty"), |ui, table| {
         table.headers_resizable(ui, widths_key, |_, _| false);
         for (index, row) in rows.iter_mut().enumerate() {
@@ -403,8 +419,11 @@ pub fn table_rows(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
                         let live = field.visible && field.enabled;
                         let why = cell_problem(doc, field, input);
                         ui.add_enabled_ui(live, |ui| {
-                            let edited = cell(ui, doc, (row.id, &handle), field, input, why.as_deref());
+                            let (edited, opened) = cell(ui, doc, (row.id, &handle), field, input, why.as_deref());
                             field.edited |= edited;
+                            if opened {
+                                *list_open = Some((row.id, key.clone()));
+                            }
                         });
                     });
                 }
@@ -451,13 +470,14 @@ pub fn table_rows(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
         Some(Act::Delete(index)) => delete(app, k, index),
         // A new rule starts from the plugin's default rule, as `plugin.manage_rule` makes it.
         Some(Act::Add) => {
-            let fields = load(doc, &rule_type.schema, &rule_type.default_rule.values);
+            let fields = load(doc, rule_type, &rule_type.default_rule.values);
             let name = fresh_name(&k.rows, &format!("{} {}", k.title.trim(), k.rows.len() + 1));
             let at = k.rows.len();
             insert(k, at, Row { id: next_id(), kept: false, origin: None, name, fields });
         }
         None => {}
     }
+    list_editor(app, ui, k);
     if !k.notes.is_empty() {
         ui_kit::text(ui, &k.notes.join("\n"), ui_kit::Text::Error("plugin_rules_note"));
     }
@@ -465,9 +485,10 @@ pub fn table_rows(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
     ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
 }
 
-/// One field cell; true when it was edited.
-fn cell(ui: &mut egui::Ui, doc: &Document, (row, handle): (u64, &str), field: &SchemaField, input: &mut Input, why: Option<&str>) -> bool {
+/// One field cell: whether it was edited, and whether its list editor was asked for.
+fn cell(ui: &mut egui::Ui, doc: &Document, (row, handle): (u64, &str), field: &SchemaField, input: &mut Input, why: Option<&str>) -> (bool, bool) {
     let id = ui.make_persistent_id(("plugin_rules_cell", row, &field.key));
+    let mut opened = false;
     let (response, edited) = match (&field.kind, &mut *input) {
         (SchemaKind::Boolean, Input::Boolean(on)) => {
             let response = ui_kit::checkbox(ui, "", on);
@@ -484,7 +505,26 @@ fn cell(ui: &mut egui::Ui, doc: &Document, (row, handle): (u64, &str), field: &S
             }
             (response, changed)
         }
-        (_, Input::Typed(text) | Input::Text(text) | Input::Raw(text)) => {
+        // A list shows how many items it holds; a click opens the plugin dialog's list editor.
+        (SchemaKind::List { .. }, Input::List(items)) => {
+            let summary = tr!("ui.plugin_rule_list_count", count = &items.len().to_string());
+            let response = ui_kit::button(ui, &summary, ui_kit::Button::Small);
+            opened = response.clicked();
+            (response, false)
+        }
+        (_, Input::Typed(text)) => {
+            let response = ui_kit::cell_editor(ui, id, text, &unit_hint(doc, field), why.is_some());
+            // A bare number gets its unit once the cell is left, as a loaded value shows it.
+            if response.lost_focus()
+                && why.is_none()
+                && let Some(shown) = with_unit(doc, field, text)
+            {
+                *text = shown;
+            }
+            let changed = response.changed();
+            (response, changed)
+        }
+        (_, Input::Text(text) | Input::Raw(text)) => {
             let response = ui_kit::cell_editor(ui, id, text, &unit_hint(doc, field), why.is_some());
             let changed = response.changed();
             (response, changed)
@@ -502,7 +542,51 @@ fn cell(ui: &mut egui::Ui, doc: &Document, (row, handle): (u64, &str), field: &S
     if let Some(tip) = field.tip.as_deref().filter(|_| why.is_none()) {
         let _ = response.backing_on_hover_text(tip);
     }
-    edited
+    (edited, opened)
+}
+
+/// A bare number typed into a number cell, with the unit it is read in: a length in the
+/// design's unit, an angle in degrees. `None` for an expression or a unitless number.
+pub(crate) fn with_unit(doc: &Document, field: &SchemaField, text: &str) -> Option<String> {
+    let bare = text.trim();
+    bare.parse::<f64>().ok()?;
+    match value_kind(field) {
+        ValueKind::Length => Some(format!("{bare} {}", crate::length_input::unit(doc))),
+        ValueKind::Angle => Some(format!("{bare} deg")),
+        _ => None,
+    }
+}
+
+/// The items of the list field `k.list_open` names, in the list editor the plugin dialogs use,
+/// beside the table until Done.
+fn list_editor(app: &SolveApp, ui: &mut egui::Ui, k: &mut PluginRules) {
+    let Some((row_id, key)) = k.list_open.clone() else { return };
+    let plugin = app.plugin_menu.listed.iter().find(|p| p.id == k.plugin);
+    let row = k.rows.iter_mut().find(|r| r.id == row_id);
+    let (Some(plugin), Some(row)) = (plugin, row) else {
+        k.list_open = None;
+        return;
+    };
+    let Some((field, Input::List(items))) = row.fields.iter_mut().find(|(f, _)| f.key == key) else {
+        k.list_open = None;
+        return;
+    };
+    let (mut open, mut done) = (true, false);
+    egui::Window::new(format!("{} · {}", field.label, row.name.trim()))
+        .id(egui::Id::new(("sc_plugin_rules_list", row_id, &key)))
+        .collapsible(false)
+        .resizable(true)
+        .open(&mut open)
+        .show(ui.ctx(), |ui| {
+            let changed = crate::plugin_menu::list_rows(app, ui, plugin, row_id, field, items);
+            field.edited |= changed;
+            let button = ui_kit::button(ui, tr!("ui.plugin_rule_list_done"), ui_kit::Button::Small);
+            crate::scenario::publish_handle("plugin_rules:list_done", button.rect.center());
+            done = button.clicked();
+        });
+    if !open || done {
+        k.list_open = None;
+    }
 }
 
 /// Put `row` at `at`, the rows marked active or selected keeping their marks, and select it.
