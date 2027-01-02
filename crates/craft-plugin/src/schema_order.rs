@@ -53,7 +53,7 @@ impl<'de> Deserialize<'de> for MarkedManifest {
 
 /// Remove every order marker from an (already `$ref`-expanded) manifest. Each entry's markers
 /// become its `input_property_order`, keyed like [`InputSchema::property_order`], unless the
-/// entry already carries one.
+/// entry already carries one; each rule type's become its `schema_property_order`.
 pub(crate) fn take_orders(manifest: &mut Value) {
     let mut discarded = BTreeMap::new();
     if let Some(entries) = manifest.get_mut("runtime").and_then(|runtime| runtime.get_mut("entries")).and_then(Value::as_array_mut) {
@@ -68,6 +68,22 @@ pub(crate) fn take_orders(manifest: &mut Value) {
             {
                 let orders = orders.into_iter().map(|(path, names)| (path, Value::Array(names.into_iter().map(Value::String).collect())));
                 entry.insert("input_property_order".into(), Value::Object(orders.collect()));
+            }
+        }
+    }
+    // A rule type's schema keeps its order the same way, as `schema_property_order`.
+    if let Some(rules) = manifest.get_mut("runtime").and_then(|runtime| runtime.get_mut("rules")).and_then(Value::as_object_mut) {
+        for rule in rules.values_mut() {
+            let mut orders = BTreeMap::new();
+            if let Some(schema) = rule.get_mut("schema") {
+                strip(schema, "", &mut orders);
+            }
+            if let Some(rule) = rule.as_object_mut()
+                && !orders.is_empty()
+                && !rule.contains_key("schema_property_order")
+            {
+                let orders = orders.into_iter().map(|(path, names)| (path, Value::Array(names.into_iter().map(Value::String).collect())));
+                rule.insert("schema_property_order".into(), Value::Object(orders.collect()));
             }
         }
     }

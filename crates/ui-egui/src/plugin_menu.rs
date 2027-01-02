@@ -443,6 +443,30 @@ pub(crate) fn form(schema: &Value) -> Option<Vec<(Field, Input)>> {
     refresh_conditions(&mut fields).then_some(fields)
 }
 
+/// Put `fields` of `schema` in the order the manifest declares them (`order`, keyed by JSON
+/// Pointer as an entry's `input_property_order` is) when the schema opts in with
+/// `"x-solidcraft-field-order": "declared"`; otherwise leave [`form`]'s order.
+pub(crate) fn declared_order(schema: &Value, order: &std::collections::BTreeMap<String, Vec<String>>, fields: &mut [(Field, Input)]) {
+    if schema.get("x-solidcraft-field-order").and_then(Value::as_str) != Some("declared") {
+        return;
+    }
+    let Some(root) = order.get("") else { return };
+    // Stable sorting retains the usual order for keys absent from the recorded list.
+    // Condition evaluation uses its own indices and never changes these field positions.
+    fields.sort_by_key(|(field, _)| root.iter().position(|key| key == &field.key).unwrap_or(usize::MAX));
+    // A list's item fields in their declared order too, in the new item and every item.
+    for (field, input) in fields.iter_mut() {
+        let Some(order) = order.get(&format!("/properties/{}/items", field.key)) else { continue };
+        let rank = |f: &Field| order.iter().position(|key| key == &f.key).unwrap_or(usize::MAX);
+        if let Kind::List { item, .. } = &mut field.kind {
+            item.sort_by_key(|(f, _)| rank(f));
+        }
+        if let Input::List(rows) = input {
+            rows.iter_mut().for_each(|row| row.fields.sort_by_key(|(f, _)| rank(f)));
+        }
+    }
+}
+
 /// Keywords every field may carry beside its own constraints: they describe or place it.
 const ANNOTATIONS: &[&str] = &[
     "type",
@@ -1372,6 +1396,19 @@ pub(crate) fn ribbon_buttons(app: &SolveApp) -> Vec<RibbonButton> {
                 description: schema_text(entry, "description").map(str::to_owned),
             });
         }
+        // A plugin with ribbon groups and rule types ends its section with a Rules group, whose
+        // menu opens each type's rules manager.
+        if !plugin.ribbon_groups.is_empty() && !plugin.rules.is_empty() {
+            let label = solidcraft_ui_text::tr_label("Rules").to_owned();
+            let rules = RibbonButton {
+                id: format!("{RIBBON_GROUP_PREFIX}{}:{RULES_GROUP}", plugin.id),
+                name: format!("{}: {label}", plugin.name),
+                label,
+                icon: RULES_ICON.to_owned(),
+                description: None,
+            };
+            buttons.push(rules);
+        }
     }
     buttons
 }
@@ -1386,6 +1423,17 @@ fn ribbon_group<'a>(app: &'a SolveApp, id: &str) -> Option<(usize, &'a solidcraf
 
 /// The group id suffix of a live-screen plugin's ribbon button.
 const SCREEN_GROUP: &str = "screen";
+
+/// The group id suffix of a plugin's Rules ribbon button.
+const RULES_GROUP: &str = "rules";
+
+/// The listed plugin whose Rules group button `id` is, if it is still there, shown and declares
+/// rule types.
+fn rules_group(app: &SolveApp, id: &str) -> Option<usize> {
+    let (plugin, group) = id.strip_prefix(RIBBON_GROUP_PREFIX)?.split_once(':')?;
+    (group == RULES_GROUP).then_some(())?;
+    app.plugin_menu.listed.iter().position(|p| p.id == plugin && !p.rules.is_empty() && shown(app, p))
+}
 
 /// The listed plugin a live-screen group button `id` opens, if it is still there and shown.
 fn screen_group(app: &SolveApp, id: &str) -> Option<usize> {
@@ -1402,9 +1450,14 @@ fn ribbon_group_rows(app: &SolveApp, id: &str) -> Vec<crate::ui_kit::Item> {
     {
         return crate::plugin_screens::menu_rows(app, p, spec, &plugin.id);
     }
+    if let Some(p) = rules_group(app, id)
+        && let Some(plugin) = app.plugin_menu.listed.get(p)
+    {
+        return rule_rows(app, p, plugin, RULES_ICON);
+    }
     let Some((p, group)) = ribbon_group(app, id) else { return Vec::new() };
     let Some(plugin) = app.plugin_menu.listed.get(p) else { return Vec::new() };
-    let mut rows: Vec<crate::ui_kit::Item> = group
+    group
         .entries
         .iter()
         .filter_map(|name| {
@@ -1413,25 +1466,19 @@ fn ribbon_group_rows(app: &SolveApp, id: &str) -> Vec<crate::ui_kit::Item> {
             item.tip = schema_text(entry, "description").map(str::to_owned);
             Some(item)
         })
-        .collect();
-    // Each menu of the plugin ends with its rule types' managers.
-    let managers = rule_rows(app, p, plugin, RULES_ICON);
-    if !rows.is_empty() && !managers.is_empty() {
-        rows.push(crate::ui_kit::Item::sep());
-    }
-    rows.extend(managers);
-    rows
+        .collect()
 }
 
 /// The icon of a rules manager's menu row: the built-in rules managers'.
 const RULES_ICON: &str = "sheet_rules";
 
-/// A "Manage <title>…" row per rule type `plugin` (listed at `p`) declares, each opening the
-/// type's rules manager (`dialogs_plugin_rules`).
+/// A "Manage <title>…" row per rule type `plugin` (listed at `p`) declares, in the manifest's
+/// order, each opening the type's rules manager (`dialogs_plugin_rules`).
 fn rule_rows(app: &SolveApp, p: usize, plugin: &Listed, icon: &str) -> Vec<crate::ui_kit::Item> {
-    plugin
-        .rules
-        .iter()
+    let mut types: Vec<_> = plugin.rules.iter().collect();
+    types.sort_by_key(|(_, rule_type)| rule_type.position);
+    types
+        .into_iter()
         .map(|(kind, rule_type)| {
             let label = tr!(app, "ui.plugin_rules_menu", title = rule_type.title.trim());
             let mut item = crate::ui_kit::Item::action(&format!("{RULES_PREFIX}{p}:{kind}"), &label, icon);
@@ -1446,7 +1493,7 @@ pub(crate) fn toggle_ribbon_group(app: &mut SolveApp, ctx: &egui::Context, id: &
     if !id.starts_with(RIBBON_GROUP_PREFIX) {
         return false;
     }
-    if ribbon_group(app, id).is_none() && screen_group(app, id).is_none() {
+    if ribbon_group(app, id).is_none() && screen_group(app, id).is_none() && rules_group(app, id).is_none() {
         return true;
     }
     let state = &mut app.plugin_menu;
@@ -1557,7 +1604,7 @@ pub(crate) fn rows(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
                 .map(|(e, entry)| row(e, entry)),
         );
         // A plugin without ribbon groups ends its section with its rule types' managers; one
-        // with groups has them at the end of each group's ribbon menu.
+        // with groups has them in its ribbon's Rules group.
         if plugin.ribbon_groups.is_empty() && !entries.is_empty() && !plugin.rules.is_empty() {
             entries.push(Item::sep());
             entries.extend(rule_rows(app, p, plugin, ""));
@@ -2153,24 +2200,8 @@ fn open_entry_at(app: &mut SolveApp, p: usize, e: usize, source: Option<String>)
         return;
     }
     let mut fields = form(&entry.input_schema);
-    if entry.input_schema.get("x-solidcraft-field-order").and_then(Value::as_str) == Some("declared")
-        && let Some(fields) = &mut fields
-        && let Some(order) = entry.input_property_order.get("")
-    {
-        // Stable sorting retains the usual order for keys absent from the recorded list.
-        // Condition evaluation uses its own indices and never changes these field positions.
-        fields.sort_by_key(|(field, _)| order.iter().position(|key| key == &field.key).unwrap_or(usize::MAX));
-        // A list's item fields in their declared order too, in the new item and every item.
-        for (field, input) in fields.iter_mut() {
-            let Some(order) = entry.input_property_order.get(&format!("/properties/{}/items", field.key)) else { continue };
-            let rank = |f: &Field| order.iter().position(|key| key == &f.key).unwrap_or(usize::MAX);
-            if let Kind::List { item, .. } = &mut field.kind {
-                item.sort_by_key(|(f, _)| rank(f));
-            }
-            if let Input::List(rows) = input {
-                rows.iter_mut().for_each(|row| row.fields.sort_by_key(|(f, _)| rank(f)));
-            }
-        }
+    if let Some(fields) = &mut fields {
+        declared_order(&entry.input_schema, &entry.input_property_order, fields);
     }
     let opens = (entry.kind == solidcraft_engine::plugin::EntryKind::Importer).then(|| entry.extensions.clone());
     let saved = if opens.is_some() { remembered(app, &plugin.id, &entry.name).cloned() } else { None };
@@ -4173,7 +4204,7 @@ fn body(
 /// drags it to another place. Open, it holds the item's fields and moves it up or down; its
 /// header's bin removes it. Add comes last: a dropdown of the kinds when the list names its
 /// items' kind field, else a button. Returns whether the list changed.
-fn list_rows(app: &SolveApp, ui: &mut egui::Ui, plugin: &Listed, id: u64, field: &Field, rows: &mut Vec<Row>) -> bool {
+pub(crate) fn list_rows(app: &SolveApp, ui: &mut egui::Ui, plugin: &Listed, id: u64, field: &Field, rows: &mut Vec<Row>) -> bool {
     let Kind::List { item, min, max, title, kind } = &field.kind else { return false };
     let mut changed = false;
     render(ui, [ToolField::content(&format!("section:{}", field.key), Content::Heading(&field.label))]);

@@ -33,7 +33,14 @@ fn fasteners(h: &mut Harness) {
             "countersink":{"type":"boolean","title":"Countersink","default":false},
             "countersink_angle":{"type":"number","title":"Countersink angle","unit":"deg","minimum":60,"maximum":120,"default":90,
                 "x-solidcraft-visible-when":{"field":"countersink","eq":true}}}},
-            "default_rule":{"name":"Standard"}}}}});
+            "default_rule":{"name":"Standard"}},
+        // A rule that holds a table: size bands, each a tolerance up to a nominal size.
+        "tolerances":{"title":"Tolerances","schema":{"type":"object","properties":{
+            "bands":{"type":"array","title":"Size bands","items":{"type":"object","properties":{
+                "up_to":{"type":"number","title":"Up to","unit":"mm","minimum":0,"default":10},
+                "value":{"type":"number","title":"Tolerance","unit":"mm","minimum":0,"default":0.1}}},
+                "default":[{"up_to":10,"value":0.1},{"up_to":50,"value":0.2},{"up_to":200,"value":0.3}]}}},
+            "default_rule":{"name":"ISO"}}}}});
     let wasm = wat::parse_str(&wat).unwrap();
     let zip = src.join("fasteners.zip");
     std::fs::write(&zip, solidcraft_io::safe_zip::write(&[("plugin.json", manifest.to_string().as_bytes()), ("plugin.wasm", &wasm)]).unwrap())
@@ -380,9 +387,17 @@ fn a_plugins_menu_section_ends_with_its_rule_types_manager() {
     fasteners(&mut h);
     let rows = crate::plugin_menu::rows(&h.app);
     let section = rows.iter().find(|row| row.id == "plugin:0").expect("the plugin's submenu");
-    let last = section.children.last().unwrap();
-    assert_eq!((last.id.as_str(), last.label.as_str()), ("plugin_rules:0:fasteners", "Manage Fasteners…"));
-    crate::plugin_menu::choose(&mut h.app, &last.id);
+    // The fixture's manifest is written with its keys sorted: its rule types come in that order.
+    let managers: Vec<_> = section.children.iter().rev().take(3).rev().map(|i| (i.id.as_str(), i.label.as_str())).collect();
+    assert_eq!(
+        managers,
+        [
+            ("plugin_rules:0:bolts", "Manage Bolts…"),
+            ("plugin_rules:0:fasteners", "Manage Fasteners…"),
+            ("plugin_rules:0:tolerances", "Manage Tolerances…")
+        ]
+    );
+    crate::plugin_menu::choose(&mut h.app, "plugin_rules:0:fasteners");
     h.frames(4);
     assert_eq!(form(&mut h).kind, "fasteners");
     click(&mut h, "plugin_rules:delete:0");
@@ -458,4 +473,118 @@ fn the_field_columns_scroll_beside_the_actions_and_share_a_wider_card() {
     let wide_name = name(&mut h);
     card(&mut h, 700.0);
     assert_eq!(name(&mut h), wide_name, "the name column keeps its width");
+}
+
+/// A rule type whose schema opts in to its declared order shows its columns in that order;
+/// without the opt-in, the plugin dialog's usual order.
+#[test]
+fn the_columns_follow_a_rule_types_declared_order_when_it_opts_in() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    fasteners(&mut h);
+    let washers = |declared: bool| {
+        let mut schema = json!({"type":"object","properties":{
+            "zeta":{"type":"number","default":1},"alpha":{"type":"boolean","default":false},"mid":{"type":"number","default":2}}});
+        if declared {
+            schema["x-solidcraft-field-order"] = json!("declared");
+        }
+        // What the manifest loader records of `{"zeta", "alpha", "mid"}` as written.
+        serde_json::from_value::<craft_plugin::rules::RuleType>(json!({"title":"Washers","schema":schema,
+            "schema_property_order":{"":["zeta","alpha","mid"]},"default_rule":{"name":"Plain"}}))
+        .unwrap()
+    };
+    for (declared, columns) in [(true, ["zeta", "alpha", "mid"]), (false, ["alpha", "mid", "zeta"])] {
+        let plugin = h.app.plugin_menu.listed.iter_mut().find(|p| p.id == "fasteners").unwrap();
+        plugin.rules.insert("washers".into(), washers(declared));
+        open(&mut h.app, "fasteners", "washers", None);
+        assert_eq!(form(&mut h).columns, columns, "declared: {declared}");
+        crate::dialogs::cancel(&mut h.app);
+    }
+}
+
+/// The Name column fits a copied rule's longer name.
+#[test]
+fn the_name_column_fits_the_longest_name() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    fasteners(&mut h);
+    three_rules(&mut h);
+    manage(&mut h, None);
+    let name = || crate::scenario::rect_of("dialog:column:plugin_rules_table:Name").map_or(0.0, |r| r.width());
+    let before = name();
+    click(&mut h, "plugin_rules:copy:0");
+    assert_eq!(names(&mut h)[1], "Standard copy");
+    form(&mut h).rows[1].name = "Standard copy for the long bolts".into();
+    h.frames(3);
+    let after = name();
+    let shown = crate::scenario::handle_at("plugin_rules:name:1").is_some();
+    assert!(shown && after > before + 20.0, "the column widens for the longer name: {before} then {after}");
+}
+
+/// A bare number typed into a cell shows its unit once the cell is left, as loaded values do.
+#[test]
+fn a_typed_number_shows_its_unit_when_the_cell_is_left() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    fasteners(&mut h);
+    three_rules(&mut h);
+    manage(&mut h, None);
+    set(&mut h, "Standard", "clearance", "");
+    click(&mut h, "plugin_rules:cell:0:clearance");
+    h.step(&json!({"text": "0.04"})).unwrap();
+    h.frames(2);
+    assert_eq!(cell_text(&mut h, "Standard", "clearance"), "0.04", "bare while it is typed");
+    click(&mut h, "plugin_rules:name:2");
+    assert_eq!(cell_text(&mut h, "Standard", "clearance"), "0.04 mm");
+    ok(&mut h);
+    assert_eq!(value(&h, "Standard", "clearance"), Some(json!("0.04 mm")));
+}
+
+fn cell_text(h: &mut Harness, rule: &str, key: &str) -> String {
+    let at = row(h, rule);
+    match form(h).rows[at].fields.iter().find(|(f, _)| f.key == key).map(|(_, input)| input.clone()) {
+        Some(Input::Typed(text)) => text,
+        other => panic!("{key}: {other:?}"),
+    }
+}
+
+/// A list field has a column whose cell says how many items the rule holds and opens the plugin
+/// dialogs' list editor; an edited band is saved by OK.
+#[test]
+fn a_list_field_is_edited_in_the_list_editor_and_saved_by_ok() {
+    let mut h = Harness::new();
+    h.app.home.open = false;
+    fasteners(&mut h);
+    open(&mut h.app, "fasteners", "tolerances", None);
+    h.frames(4);
+    assert_eq!(form(&mut h).columns, ["bands"]);
+    assert!(crate::scenario::rect_of("dialog:column:plugin_rules_table:Size bands").is_some(), "the list heads a column");
+    assert!(h.widget("3 items").is_some(), "the cell counts the bands");
+    click(&mut h, "plugin_rules:cell:0:bands");
+    assert!(form(&mut h).list_open.is_some());
+    click(&mut h, "plugin_dialog:list:bands:add");
+    let bands = |h: &mut Harness| match form(h).rows[0].fields.iter_mut().find(|(f, _)| f.key == "bands") {
+        Some((_, Input::List(items))) => items.clone(),
+        other => panic!("bands: {other:?}"),
+    };
+    assert_eq!(bands(&mut h).len(), 4, "Add makes a band");
+    // The first band's tolerance, edited in its box.
+    if let Some((_, Input::List(items))) = form(&mut h).rows[0].fields.iter_mut().find(|(f, _)| f.key == "bands") {
+        let (_, input) = items[0].fields.iter_mut().find(|(f, _)| f.key == "value").unwrap();
+        *input = match input {
+            Input::Number(_) => Input::Number(0.15),
+            Input::Typed(_) => Input::Typed("0.15".into()),
+            other => panic!("value: {other:?}"),
+        };
+    }
+    click(&mut h, "plugin_rules:list_done");
+    assert!(form(&mut h).list_open.is_none(), "Done closes the list editor");
+    assert!(h.widget("4 items").is_some());
+    ok(&mut h);
+    let saved = h.app.session.doc.rule_set("fasteners", "tolerances").and_then(|set| set.rule(Some("ISO"))?.values.get("bands").cloned());
+    let saved = saved.expect("the rule holds its bands");
+    let saved = saved.as_array().expect("a list");
+    assert_eq!(saved.len(), 4);
+    let first = &saved[0]["value"];
+    assert!(first.as_f64().or_else(|| first.as_str().and_then(|s| s.split_whitespace().next()?.parse().ok())) == Some(0.15), "{saved:?}");
 }

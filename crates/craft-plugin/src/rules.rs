@@ -18,6 +18,10 @@ pub const RULE: &str = "x-solidcraft-rule";
 /// What a rule field holds when it picks whichever rule of its type is active.
 pub const ACTIVE: &str = "";
 
+/// On a rule type's schema, as on an entry's input schema: `"declared"` shows its fields in the
+/// order the manifest declares them.
+pub const FIELD_ORDER: &str = "x-solidcraft-field-order";
+
 pub const MAX_RULE_TYPES: usize = 16;
 pub const MAX_STARTER_RULES: usize = 64;
 /// The longest rule name, in characters.
@@ -25,7 +29,7 @@ pub const MAX_RULE_NAME: usize = 80;
 
 /// One rule type: what its rules hold and the rule a design without one uses.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "RuleTypeDeclaration")]
 pub struct RuleType {
     /// The manager's and the picker's name for it, e.g. "Bearing seat rules".
     pub title: String,
@@ -39,11 +43,65 @@ pub struct RuleType {
     pub ribbon: bool,
     /// What a rule holds: an object schema in the subset entry inputs use, without picks or handles.
     pub schema: Value,
+    /// The schema's property names in declaration order, keyed as an entry's
+    /// `input_property_order` is. The forms follow it when the schema says
+    /// `"x-solidcraft-field-order": "declared"`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub schema_property_order: BTreeMap<String, Vec<String>>,
+    /// Its place among the manifest's rule types, from 1 (0: not known). The menus list the
+    /// types in this order; `runtime.rules` is a map, sorted by name.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub position: usize,
     /// The rule a design without one of this type uses.
     pub default_rule: NamedRule,
     /// Rules the package ships for users to start from ("Tight", "Normal", "Loose").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub starter_rules: Vec<NamedRule>,
+}
+
+/// A rule type as a manifest declares it: its schema read with its properties' declared order.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RuleTypeDeclaration {
+    title: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    icon: Option<String>,
+    #[serde(default)]
+    ribbon: bool,
+    #[schemars(with = "Value")]
+    schema: crate::schema_order::InputSchema,
+    // Present in a host's serialized rule type; plugin authors only declare schema properties.
+    #[serde(default)]
+    schema_property_order: Option<BTreeMap<String, Vec<String>>>,
+    // Present in a host's serialized rule type, as is the schema's order.
+    #[serde(default)]
+    position: usize,
+    default_rule: NamedRule,
+    #[serde(default)]
+    starter_rules: Vec<NamedRule>,
+}
+
+impl From<RuleTypeDeclaration> for RuleType {
+    fn from(value: RuleTypeDeclaration) -> Self {
+        Self {
+            title: value.title,
+            description: value.description,
+            icon: value.icon,
+            ribbon: value.ribbon,
+            schema: value.schema.value,
+            schema_property_order: value
+                .schema_property_order
+                .unwrap_or(value.schema.property_order)
+                .into_iter()
+                .filter(|(_, names)| !names.is_empty())
+                .collect(),
+            position: value.position,
+            default_rule: value.default_rule,
+            starter_rules: value.starter_rules,
+        }
+    }
 }
 
 /// A rule as a package writes it: a name and its values. A field it leaves out takes the schema's
@@ -60,6 +118,56 @@ pub struct NamedRule {
 /// handles in the view, folder grants, hook-filled choices and rule pickers (a rule picking rules).
 const REFUSED: &[&str] =
     &["x-solidcraft-selection", crate::layout::HANDLE, "x-solidcraft-grant", crate::input::HOOK_CHOICES_KEY, RULE, "x-solidcraft-preview"];
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Number the rule types of `rules` in the order the manifest `text` declares them under
+/// `runtime.rules`, unless they carry their places already (a host's serialized manifest).
+pub(crate) fn number_in_declared_order(text: &[u8], rules: &mut BTreeMap<String, RuleType>) {
+    if rules.is_empty() || rules.values().any(|rule| rule.position != 0) {
+        return;
+    }
+    #[derive(Deserialize)]
+    struct Manifest {
+        #[serde(default)]
+        runtime: Option<Runtime>,
+    }
+    #[derive(Deserialize)]
+    struct Runtime {
+        #[serde(default)]
+        rules: Option<Keys>,
+    }
+    /// An object's keys, in the order they are written.
+    struct Keys(Vec<String>);
+    impl<'de> Deserialize<'de> for Keys {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+            struct Visit;
+            impl<'de> serde::de::Visitor<'de> for Visit {
+                type Value = Keys;
+                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    formatter.write_str("an object")
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<Keys, A::Error> {
+                    let mut keys = Vec::new();
+                    while let Some(key) = map.next_key::<String>()? {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                        keys.push(key);
+                    }
+                    Ok(Keys(keys))
+                }
+            }
+            deserializer.deserialize_map(Visit)
+        }
+    }
+    let Some(Keys(keys)) = serde_json::from_slice::<Manifest>(text).ok().and_then(|m| m.runtime).and_then(|r| r.rules) else { return };
+    for (index, key) in keys.iter().enumerate() {
+        if let Some(rule) = rules.get_mut(key) {
+            rule.position = index + 1;
+        }
+    }
+}
 
 /// Refuse a malformed `runtime.rules` at load.
 pub(crate) fn validate(rules: &BTreeMap<String, RuleType>) -> Result<()> {
@@ -86,6 +194,11 @@ pub(crate) fn validate(rules: &BTreeMap<String, RuleType>) -> Result<()> {
         let schema_field = format!("{field}.schema");
         if !rule.schema.is_object() || rule.schema.get("type").and_then(Value::as_str) != Some("object") {
             return Err(invalid(&schema_field, "a rule must be an object schema"));
+        }
+        if let Some(order) = rule.schema.get(FIELD_ORDER)
+            && order.as_str() != Some("declared")
+        {
+            return Err(invalid(format!("{schema_field}.{FIELD_ORDER}"), "must be \"declared\" when present"));
         }
         refuse_annotations(&rule.schema, &schema_field, 0, &mut 0)?;
         crate::layout::validate(&rule.schema, &schema_field)?;
