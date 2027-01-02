@@ -660,3 +660,24 @@ fn split_button_parts_are_separated_without_overlap() {
         });
     }
 }
+
+/// A split button's title gets its whole width beside the arrow: a one-word title ("Fasteners")
+/// is never cut short, not even when the ribbon narrows its buttons, and a longer one wraps to two
+/// lines as the built-in labels do.
+#[test]
+fn a_split_buttons_title_fits_beside_its_arrow() {
+    let ctx = crate::test_support::context();
+    crate::test_support::raw_frame(&ctx, egui::RawInput::default(), |ui| {
+        let painter = ui.painter();
+        for label in ["Gearing", "Fasteners", "Bearings", "Rules", "Verzahnungen"] {
+            let size = split_button_size(painter, label);
+            for width in [size.width, size.min_width] {
+                let lines = button_lines(painter, label, width - SPLIT_LABEL_INSET);
+                assert_eq!(lines, [label], "{label} at {width}");
+            }
+            assert!(size.min_width <= size.width && size.min_width >= BUTTON_MIN_WIDTH);
+        }
+        let long = split_button_size(painter, "Spur and Bevel Gears");
+        assert_eq!(button_lines(painter, "Spur and Bevel Gears", long.min_width - SPLIT_LABEL_INSET).len(), 2, "narrowed, it wraps");
+    });
+}
