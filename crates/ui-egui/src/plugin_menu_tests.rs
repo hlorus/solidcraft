@@ -5948,3 +5948,48 @@ fn an_edited_plugin_feature_previews_in_its_place() {
     let (_, _, cmds) = preview_commands(&h.app).expect("the edit is previewed");
     assert_eq!((cmds[0].1["feature"].as_u64(), cmds[0].1["params"]["length"].as_f64()), (Some(id), Some(3.0)));
 }
+
+/// A rule type as a manifest declares it, `position`th among the plugin's.
+fn rule_type(title: &str, position: usize) -> craft_plugin::rules::RuleType {
+    serde_json::from_value(json!({"title": title, "position": position, "schema": {"type": "object", "properties": {
+        "clearance": {"type": "number", "default": 0.1}}}, "default_rule": {"name": "Normal"}}))
+    .unwrap()
+}
+
+/// A plugin with ribbon groups and rule types ends its ribbon section with a Rules group whose
+/// menu lists "Manage <title>…" for each type in the manifest's order; its other group menus no
+/// longer end with them. Without rule types there is no Rules group; without ribbon groups the
+/// managers end the plugin's Plugins-menu section.
+#[test]
+fn rule_types_get_one_rules_group_at_the_end_of_the_plugins_ribbon_section() {
+    let mut app = SolveApp::new(solidcraft_engine::Session::default(), Default::default());
+    app.plugin_menu.listed = vec![grouped_gears()];
+    assert!(!ribbon_buttons(&app).iter().any(|b| b.id.ends_with(":rules")), "no rule types, no Rules group");
+
+    let mut plugin = grouped_gears();
+    plugin.rules.insert("bolts".into(), rule_type("Bolts", 2));
+    plugin.rules.insert("seats".into(), rule_type("Seats", 1));
+    app.plugin_menu.listed = vec![plugin];
+    let buttons = ribbon_buttons(&app);
+    let ids: Vec<_> = buttons.iter().map(|b| b.id.as_str()).collect();
+    assert_eq!(ids, ["plugin_group:gears:0", "plugin_entry:gears:inspect", "plugin_group:gears:rules"], "last in the plugin's section");
+    let rules = buttons.last().unwrap();
+    assert_eq!((rules.label.as_str(), rules.icon.as_str()), ("Rules", RULES_ICON));
+    let menu = ribbon_group_rows(&app, &rules.id);
+    let items: Vec<_> = menu.iter().map(|i| (i.id.as_str(), i.label.as_str())).collect();
+    assert_eq!(items, [("plugin_rules:0:seats", "Manage Seats…"), ("plugin_rules:0:bolts", "Manage Bolts…")], "one row per type, in manifest order");
+    let gears = ribbon_group_rows(&app, "plugin_group:gears:0");
+    assert!(gears.iter().all(|i| !i.id.starts_with(RULES_PREFIX) && !i.is_sep()), "the other groups' menus hold only their entries");
+    let ctx = egui::Context::default();
+    assert!(toggle_ribbon_group(&mut app, &ctx, &rules.id, egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(50.0, 50.0))));
+    assert_eq!(app.plugin_menu.ribbon_group.as_deref(), Some(rules.id.as_str()), "the Rules group opens its menu");
+
+    // Without ribbon groups: no Rules group; the Plugins menu section ends with the managers.
+    app.plugin_menu.listed[0].ribbon_groups.clear();
+    assert!(!ribbon_buttons(&app).iter().any(|b| b.id.ends_with(":rules")));
+    let menu = rows(&app);
+    let section = menu.iter().find(|row| row.id == "plugin:0").expect("the plugin's submenu");
+    let managers: Vec<_> = section.children.iter().filter(|i| i.id.starts_with(RULES_PREFIX)).map(|i| i.id.as_str()).collect();
+    assert_eq!(managers, ["plugin_rules:0:seats", "plugin_rules:0:bolts"]);
+    assert_eq!(section.children.last().map(|i| i.id.as_str()), Some("plugin_rules:0:bolts"));
+}

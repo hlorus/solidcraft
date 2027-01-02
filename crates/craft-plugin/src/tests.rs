@@ -2875,3 +2875,49 @@ fn rule_types_are_declared_checked_and_picked_by_entries() {
         "top-level property",
     );
 }
+
+/// A rule type's schema keeps its properties' declared order, as an entry's input schema does,
+/// and the rule types keep the manifest's order; both survive the host's round trip.
+#[test]
+fn rule_types_keep_their_declared_field_order_and_their_order() {
+    let bytes = br##"{"id":"sample","name":"Sample","version":"1","capabilities":["commands@0.1"],
+        "runtime":{"module":"plugin.wasm","commands":[],"entries":[],"rules":{
+            "washers":{"title":"Washers","schema":{"type":"object","x-solidcraft-field-order":"declared","properties":{
+                "zeta":{"type":"number","default":1},
+                "alpha":{"type":"boolean","default":false},
+                "mid":{"type":"number","default":2}
+            }},"default_rule":{"name":"Plain"}},
+            "bolts":{"title":"Bolts","schema":{"type":"object","properties":{
+                "shank":{"type":"number","default":1},
+                "head":{"type":"number","default":2}
+            }},"default_rule":{"name":"Metric"}}
+        }}}"##;
+    let manifest = parse_manifest(bytes, "sample").unwrap();
+    let rules = &manifest.runtime.as_ref().unwrap().rules;
+    assert_eq!(rules["washers"].schema_property_order[""], ["zeta", "alpha", "mid"]);
+    assert_eq!(rules["bolts"].schema_property_order[""], ["shank", "head"], "recorded whether or not the schema opts in");
+    assert_eq!((rules["washers"].position, rules["bolts"].position), (1, 2), "the manifest's order, not the map's");
+    let round_trip = parse_manifest(&serde_json::to_vec(&manifest).unwrap(), "sample").unwrap();
+    let again = &round_trip.runtime.as_ref().unwrap().rules;
+    assert_eq!(again["washers"].schema_property_order, rules["washers"].schema_property_order);
+    assert_eq!((again["washers"].position, again["bolts"].position), (1, 2));
+
+    let mut value = manifest_with_rules();
+    for order in [json!("alphabetical"), json!(true), Value::Null] {
+        value["runtime"]["rules"]["seats"]["schema"]["x-solidcraft-field-order"] = order.clone();
+        assert!(
+            matches!(parse(&value), Err(HostError::InvalidManifest { field, reason })
+                if field == "runtime.rules.seats.schema.x-solidcraft-field-order" && reason.contains("\"declared\"")),
+            "invalid field-order annotation: {order}"
+        );
+    }
+    value["runtime"]["rules"]["seats"]["schema"]["x-solidcraft-field-order"] = json!("declared");
+    assert!(parse(&value).is_ok());
+}
+
+fn manifest_with_rules() -> Value {
+    let mut value = manifest();
+    value["runtime"]["rules"] = json!({"seats": {"title": "Seats", "schema": {"type": "object", "properties": {
+        "clearance": {"type": "number", "default": 0.02}}}, "default_rule": {"name": "Normal"}}});
+    value
+}

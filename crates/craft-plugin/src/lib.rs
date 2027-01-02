@@ -1601,6 +1601,9 @@ pub fn parse_manifest_with_layouts(
         None => serde_json::from_slice(text),
     }
     .map_err(|error| invalid("manifest", error.to_string()))?;
+    if let Some(runtime) = &mut manifest.runtime {
+        rules::number_in_declared_order(text, &mut runtime.rules);
+    }
     manifest.name = manifest.name.trim().to_string();
     manifest.version = manifest.version.trim().to_string();
     manifest.description = manifest.description.trim().to_string();

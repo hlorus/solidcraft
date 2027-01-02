@@ -2236,16 +2236,24 @@ plugin reads rules with `plugin.rules` when its manifest lists it in `runtime.co
 
 In the app, each rule type has a table, as Configurations has: a row per rule with a mark for the
 active rule, its name (edited in place), then a column per schema field, headed by the field's title
-and unit, in the order the entry dialogs list fields by default (required fields first, then by
-key; a rule schema's declared order isn't kept). A cell edits as the entry dialogs edit the field (a number is an
-expression in its unit, a choice a dropdown, a boolean a check box); a field shown only under a
-condition is greyed out in the rows where the condition doesn't hold, and an invalid cell is red with
-the reason on hover. New rule starts from the default rule, Copy from the row's rule; Delete refuses
-a rule a feature names when that feature could not run again without it. Edits wait for OK, which
-runs `plugin.manage_rule` for each change as one undo step; Cancel drops them. The card is resized by
-its edges and scrolls sideways for more fields. It opens from "Manage <title>…" at the end of each
-of the plugin's ribbon group menus (or of its Plugins-menu section when it declares no groups), and
-from "Edit rules…" at the bottom of a rule picker's dropdown, marking the rule the picker shows.
+and unit. The columns come in the order the entry dialogs list fields (required fields first, then
+by key), or in the schema's declared order when the rule type's `schema` says
+`"x-solidcraft-field-order": "declared"`, as an entry's input schema can. A cell edits as the entry
+dialogs edit the field: a number is an expression in its unit (a bare number gets its unit when the
+cell is left), a choice a dropdown, a boolean a check box, and a list field's cell counts its items
+("3 items") and opens the entry dialogs' list editor. A field shown only under a condition is greyed
+out in the rows where the condition doesn't hold, and an invalid cell is red with the reason on
+hover. New rule starts from the default rule, Copy from the row's rule; Delete refuses a rule a
+feature names when that feature could not run again without it. Edits wait for OK, which runs
+`plugin.manage_rule` for each change as one undo step; Cancel drops them. The card is resized by its
+edges; the field columns share its width and scroll sideways between the fixed Active and Name
+columns and the fixed row actions.
+
+The table opens from "Edit rules…" at the bottom of a rule picker's dropdown, marking the rule the
+picker shows, and from "Manage <title>…". A plugin with ribbon groups gets one more group button,
+**Rules**, last in its ribbon section, whose menu has a "Manage <title>…" row per rule type in the
+order the manifest declares them; a plugin without ribbon groups ends its Plugins-menu section with
+those rows.
 
 ### Per-user settings (`user-storage@0.1`)
 
