@@ -1965,7 +1965,11 @@ impl<'n> RibbonPanels<'n> {
             sizes: buttons
                 .iter()
                 .map(|b| {
-                    if labels {
+                    if labels && b.id.starts_with(crate::plugin_menu::RIBBON_GROUP_PREFIX) {
+                        // A group button's title sits beside its menu arrow: sized for that
+                        // room, it wraps as the built-in labels do and no word is cut short.
+                        ribbon::split_button_size(painter, &b.label)
+                    } else if labels {
                         ButtonSize { width: ribbon::button_width(painter, &b.label), min_width: BUTTON_MIN_WIDTH }
                     } else {
                         ButtonSize { width: 40.0, min_width: 40.0 }

@@ -111,6 +111,8 @@ pub const BUTTON_GAP: f32 = 3.0;
 pub const BUTTON_MIN_WIDTH: f32 = 54.0;
 pub const BUTTON_MAX_WIDTH: f32 = 76.0;
 pub const BUTTON_LABEL_PADDING: f32 = 10.0;
+/// The room a split button's menu half keeps beside its title for the arrow.
+pub const SPLIT_LABEL_INSET: f32 = 16.0;
 /// Where a button's label starts below the button's top edge, under its icon.
 pub const BUTTON_LABEL_TOP: f32 = 32.0;
 /// Room kept below a button's label, inside its highlight.
@@ -300,6 +302,17 @@ pub fn label_width(painter: &egui::Painter, text: &str) -> f32 {
     );
     job.halign = egui::Align::Center;
     painter.layout_job(job).size().x
+}
+
+/// A split button's size for the menu title `label`, drawn beside the arrow: wide enough for the
+/// title in at most two lines, and never narrowed so far that a word of it is cut short. A word
+/// wider than a button may be makes the button that much wider.
+pub fn split_button_size(painter: &egui::Painter, label: &str) -> ButtonSize {
+    let room = BUTTON_MAX_WIDTH - SPLIT_LABEL_INSET;
+    let widest = label_lines(painter, label, room).iter().map(|line| label_width(painter, line)).fold(0.0_f32, f32::max);
+    let word = label.split_whitespace().map(|word| label_width(painter, word)).fold(0.0_f32, f32::max);
+    let min_width = (word.ceil() + SPLIT_LABEL_INSET).max(BUTTON_MIN_WIDTH);
+    ButtonSize { width: (widest.ceil() + SPLIT_LABEL_INSET).clamp(BUTTON_MIN_WIDTH, BUTTON_MAX_WIDTH).max(min_width), min_width }
 }
 
 pub fn button_width(painter: &egui::Painter, label: &str) -> f32 {
@@ -888,7 +901,7 @@ pub fn show(ui: &mut egui::Ui, row: &Row, rect: Rect, more_items: &mut dyn FnMut
                     }
                 }
                 if labels {
-                    let galley = button_galley(&painter, s.title, ar.width() - 16.0, t.text);
+                    let galley = button_galley(&painter, s.title, ar.width() - SPLIT_LABEL_INSET, t.text);
                     painter.galley(pos2(ar.center().x - 4.0, label_top(whole, galley.size().y)), galley, t.text);
                     dropdown_arrow(&painter, pos2(ar.right() - 6.0, ar.center().y), t.text_dim);
                 } else {
